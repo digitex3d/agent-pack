@@ -1,0 +1,105 @@
+{
+  "$comment": "The shape of the language's blocks: what each one holds, and how often. Read by src/blockContracts.ts, which the lint enforces. `children`: the lines a block holds, in the order an error lists them, each with how often it stands — `1` once, `0..1` at most once, `1..` at least once, `0..` any number. A key opening with `@` is a set: every word of it takes that count; a word written after the set that holds it only changes its count. `atLeastOne`: one of these words at least. `regions`: the nested blocks held as the author's text, or held to a contract of their own — never read as this block's lines. `branches`: the lines that put some of the block's lines under a condition or in a loop — transparent, they hold what the block holds; `nests` when a branch holds further branches. `excluded`: why a word is left out, by the id of its reason — appended to its 'not allowed' error. `belongsToRole`: words refused with the hint to declare them in the role. `extends`: the block it starts from — its children come first, every other field written here replaces the one it had. `@families` is every force-level family of force-levels.json, less the words the block's own `excluded` names.",
+
+  "reasons": {
+    "mem-in-flow": "whoever runs a flow may have no memory in its harness; MEM goes in an agent, a role or a procedure",
+    "step-by": "a step names no one — whoever runs the flow carries it out: hand its work over with `DELEGATE <task> BY <agent> [AS <template>]`",
+    "step-as": "a step hands nothing over itself — the shape of what is handed over is its DELEGATE's: `DELEGATE <task> BY <agent> AS <template>`",
+    "var-as": "a VAR block's type sits on its head — `VAR <name> AS <template>:`",
+    "mem-in-dimension": "a dimension's rules say how its value is produced; MEM goes in an agent, a role or a procedure",
+    "dimension-as": "a dimension's records have the fields of its store — write `STORE <store>`, a STORE whose SLOTS (or AS template) are the old AS template's",
+    "domain-for": "a domain says its files with `WRITES IN <glob>, …` (and `READS IN <glob>, …` for the ones it only reads)"
+  },
+
+  "sets": {
+    "$comment": "`@actionVerbs`, `@dimensionLines`, `@domainLines` and `@verbatimRegions` are the code's own lists (src/actionVerbs.ts, src/lexer.ts, src/shapeCompiler.ts). stepVerbs: what a flow's step carries out — the action verbs but ASK: a question is an agent's, a step hands the work over. stepActions: the actions only a flow STEP takes — a fork, the WAIT that takes back what a `~` started, the MARK that binds zones to contracts, the EACH that runs delegations per element. stepFamilies: the families a step admits, for the blocks that hold a step's lines.",
+    "stepVerbs": { "of": "@actionVerbs", "without": ["ASK"] },
+    "stepActions": ["FORK", "WAIT", "MARK", "EACH"],
+    "stepWork": ["@stepVerbs", "@stepActions", "RUN"],
+    "stepFamilies": { "familiesOf": "STEP" }
+  },
+
+  "blocks": {
+    "FLOW": {
+      "$comment": "`IF <condition>:` (and its `ELSE`) and `UNTIL <condition>:` put some of the flow's steps under a condition or in a loop; they hold what the flow holds — STEP, RUN — and nest further IF/ELSE/UNTIL. The condition is prose, judged by whoever runs the flow.",
+      "children": { "STEP": "1..", "RUN": "0.." },
+      "branches": { "keywords": ["IF", "ELSE", "UNTIL"], "nests": true }
+    },
+    "STEP": {
+      "$comment": "A label over the lines whoever runs the flow carries out (src/delegation.ts): DO it, DELEGATE it, FORK it, WAIT for what a `~` started, RUN a procedure. `BY`, `AS` and `MEM` are left out — `excluded` says why. A force-level line (`NEVER …`, `MUST! …`) is a rule of the step, never its action: it does not count toward `atLeastOne`. `IF <condition>` (and its `ELSE`) puts some of the step's lines under a condition.",
+      "children": { "@stepWork": "0..", "@families": "0.." },
+      "atLeastOne": ["@stepWork"],
+      "branches": { "keywords": ["IF", "ELSE"] },
+      "excluded": { "MEM": "mem-in-flow", "BY": "step-by", "AS": "step-as" }
+    },
+    "DELEGATE": {
+      "$comment": "`DELEGATE <task> BY <agent>:` — the lines the one it goes to is told: what it does, its rules, its conditions.",
+      "children": { "DO": "0..", "COMPUTE": "0..", "RUN": "0..", "@stepFamilies": "0.." },
+      "branches": { "keywords": ["IF", "ELSE"] },
+      "excluded": { "MEM": "mem-in-flow" }
+    },
+    "EACH IN": {
+      "$comment": "`EACH <item> IN {{<list>}} MAX <n>:` — the delegations run once per element of the list (D56): only DELEGATE and FORK. Keyed apart from a DIMENSION's EACH line, which is no block (src/lint.ts EACH_BLOCK).",
+      "children": { "DELEGATE": "0..", "FORK": "0.." },
+      "atLeastOne": ["DELEGATE", "FORK"]
+    },
+    "STORE": {
+      "$comment": "A store is a named working table an agent reads and writes. DRIVER names what keeps it — `files` when the line is absent. LASTS is its lifetime, KEY the field that identifies a record so re-ingesting the same thing updates instead of duplicating. The record shape is declared in a SLOTS region — the same grammar TEMPLATE uses, so there is no second type language — or taken from a template by `AS <template>`, never both.",
+      "children": { "ABOUT": "0..1", "APPLIES": "0..", "DRIVER": "0..1", "LASTS": "0..1", "KEY": "0..1", "AS": "0..1" },
+      "regions": ["@verbatimRegions"]
+    },
+    "DIMENSION": {
+      "$comment": "A dimension is an answer about the code an agent works out once and the apx keeps: ABOUT the question it answers, FOR the files it covers, EACH what to translate in a file, STORE the store whose fields its records have. When it is worth reading is the reader's to say — a WITH names it (src/withUse.ts). Its rules are the force-level families; MEM and WITH are an agent's, not a rule of how a value is produced. Nothing else: no WHEN, no action, no prose line, no nested block (IF, UNTIL…) — checked on the parsed block, at any depth.",
+      "children": { "ABOUT": "1", "@dimensionLines": "1", "@families": "0.." },
+      "excluded": { "MEM": "mem-in-dimension", "AS": "dimension-as" }
+    },
+    "DOMAIN": {
+      "$comment": "A domain is a region of the code: ABOUT what it is, WRITES the files work within it may write, READS the ones it may only read — lines that add up (src/domains.ts), APPLIES its tags — tags only, a domain holds nowhere by itself. `@WITHIN <domain>` (or `@WITHIN #tag`) puts work within it, and a CONTRACT's DOMAIN line names one. Nothing else: a domain holds no rule, it only says where.",
+      "children": { "ABOUT": "1", "APPLIES": "0..1", "@domainLines": "0.." },
+      "atLeastOne": ["@domainLines"],
+      "excluded": { "FOR": "domain-for" }
+    },
+    "PLUGIN": {
+      "$comment": "A plugin's manifest: ABOUT what its block is, AS the template its lines are, and an OPERATION block per apx command — ABOUT what it does, AS the template of its input when it takes one. Checked on the parsed manifest (pluginManifestErrors) before the plugin is installed. Each OPERATION is held to its own contract, not to the PLUGIN's: a region.",
+      "children": { "ABOUT": "1", "AS": "1", "OPERATION": "0.." },
+      "regions": ["OPERATION"]
+    },
+    "OPERATION": {
+      "children": { "ABOUT": "1", "AS": "0..1" }
+    },
+    "TEAM": {
+      "$comment": "A team is its `EXPORT TEAM <name>:` block: ABOUT, the MEMBER lines that name its agents (several add up), `LENS-IN <agent> <template>` overrides, its routing (`WHEN …:` with `RUN <flow>` beneath — a lifecycle `ON-…:` is a WHEN once desugared) and its FLOW blocks. The WHEN and FLOW blocks are its regions: a flow takes the FLOW/STEP contracts line by line as it does in a flow file, and a routing WHEN holds what a WHEN holds. Checked on the parsed block (teamBlockErrors): the EXPORT form is not the token pass's.",
+      "children": { "ABOUT": "1", "MEMBER": "0..", "LENS-IN": "0..", "WHEN": "0..", "FLOW": "0.." },
+      "regions": ["WHEN", "FLOW"]
+    },
+    "MAIN": {
+      "$comment": "The project's root, `MAIN:`: ABOUT, a VERSION, the TEAMS and the standalone agents (MEMBER) it holds — several lines add up — its routing, `WHEN …:` with `RUN <procedure|flow>` beneath, and its FLOW blocks: regions as in a TEAM. Checked on the parsed block (mainBlockErrors): no name, no EXPORT.",
+      "children": { "ABOUT": "1", "VERSION": "0..1", "TEAMS": "0..", "MEMBER": "0..", "WHEN": "0..", "FLOW": "0.." },
+      "regions": ["WHEN", "FLOW"]
+    },
+    "AGENT": {
+      "$comment": "First-class `EXPORT AGENT <name> AS <role>:` block. `AS` here is a signature argument on the header line (the role binding) — not the `AS` of a STEP child, which declares a response shape: it counts once, and `lintAgentBlocks` checks it on the header, a bare `AS` body line staying rejected. An AGENT block binds a reusable ROLE by name and carries its own behavioural rules — force-level lines of every family, MEM included, an agent being where memory is written — and WHEN workflows. EXPERTISE stays exclusive to the ROLE: `belongsToRole` names the role-owned children refused with the 'declare it in the role' hint, deliberately absent from `children`, so the two can never silently contradict. `LENS-IN` is the agent's own default input shape — the team-side `LENS-IN <agent> <template>` override in the TEAM block stays authoritative and is a separate grammar. `VAR` declares a session variable of the agent, or assigns one the outcome of the block beneath it (I7); where a VAR may stand is checkVocabulary's. This is the single source of truth for the agent surface.",
+      "children": {
+        "ABOUT": "0..1", "MANDATE": "1", "BUDGET": "0..1", "LENS-OUT": "0..1", "LENS-IN": "0..1",
+        "IMPORT": "0..", "ON-INVOKE": "0..", "WHEN": "0..", "VAR": "0..",
+        "@families": "0..", "AS": "1"
+      },
+      "belongsToRole": ["ROLE", "EXPERTISE", "APPLIES"]
+    },
+    "SKILL": {
+      "$comment": "A SKILL is an AGENT the adapter writes as a skill — and, like a policy, it holds where its APPLIES line or a WITH says (src/withUse.ts): APPLIES is its own, never its role's.",
+      "extends": "AGENT",
+      "children": { "APPLIES": "0.." },
+      "belongsToRole": ["ROLE", "EXPERTISE"]
+    }
+  },
+
+  "bodies": {
+    "$comment": "What a line that opens a body holds at any depth beneath its head — no block of `blocks`: the vocabulary check applies it to every line under the head, in every file.",
+    "VAR": {
+      "$comment": "What a `VAR <name>:` block holds: a procedure body's lines — DO, RUN, IF/ELSE, UNTIL, IN and the rule families. Its type sits on its head, so no AS inside; a nested VAR is the vocabulary check's own error.",
+      "children": { "@actionVerbs": "0..", "RUN": "0..", "IN": "0..", "IF": "0..", "ELSE": "0..", "UNTIL": "0..", "@families": "0.." },
+      "excluded": { "AS": "var-as" }
+    }
+  }
+}

@@ -1,0 +1,44 @@
+# release — cuts one agent-pack release: changelog, version, install trial, commit, merge to main and tag, npm publish
+
+TEMPLATE release-version:
+    ABOUT  the version of one release
+    SLOTS:
+        number:  TEXT  "the version, semver, no leading v — 0.30.0"
+        bump:    ENUM[minor, patch]  "minor for a breaking or added entry of the changelog, patch otherwise"
+        reason:  TEXT  "the changelog entries that decide the bump"
+
+VAR version AS release-version
+
+PROCEDURE merge-and-tag:
+    ABOUT  bring main to the release commit of dev, and tag it
+    DO  move main forward to the release commit with `git fetch . dev:main` — main never takes a merge commit
+    DO  tag the release commit `v` followed by the number of {{version}}, a lightweight tag
+    DO  push dev, main and the tag to origin
+
+PROCEDURE try-install:
+    ABOUT  install the package as a user would, in an empty folder outside the repository
+    DO  build the package file with `npm pack` into a new temporary folder
+    DO  create an empty project in another new temporary folder with `npm init -y`, and install the package file there with `npm install`
+    DO  run `npx agent-pack --help` there
+    DO  stop the release when the install or the command fails, and show the output
+
+PROCEDURE cut-release:
+    ABOUT  cut one release, from the changelog to npm
+    DO  propose the next version from the [Unreleased] section of CHANGELOG.md, and wait for the developer's answer INTO version
+    DO  rename [Unreleased] to the number of {{version}} in brackets with today's date, and add an empty [Unreleased] above it
+    DO  run `npm version` with the number of {{version}} and `--no-git-tag-version`
+    RUN  try-install
+    DO  commit on dev as `Release` followed by the number of {{version}}
+    RUN  merge-and-tag
+    DO  run `npm publish`
+
+EXPORT SKILL release:
+    ABOUT    Load when the user asks to release agent-pack: cuts and publishes one version
+    APPLIES  #release
+    MANDATE  cut and publish one version of agent-pack
+
+    WHEN the user asks to release:
+        RUN  cut-release
+
+    WHEN the user asks whether agent-pack installs:
+        RUN  try-install

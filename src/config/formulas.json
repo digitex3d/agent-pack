@@ -502,6 +502,15 @@
       "undeclaredCost": "force-levels.json: family \"{family}\" has a cost for level {level}, which it does not declare",
       "noRuleCost": "force-levels.json: noRuleCost must be {rule}"
     },
+    "blockSchema": {
+      "at": "blocks.json — {where}: {what}",
+      "noReason": "`{reason}` is no reason of `reasons`",
+      "noSet": "`@{name}` is no set",
+      "noBlock": "`{block}` is no block",
+      "badCount": "`{key}: {count}` — a count is one of {counts}",
+      "unknownField": "`{field}` is no field of a block",
+      "badExtends": "it extends `{base}`, which is no block written before it"
+    },
     "numbers": { "count": "a whole number ≥ 1", "positive": "a number above zero", "nonNegative": "a number ≥ 0" },
     "$comment": "The messages of the commands and the ACP client — what they say when something fails or happens. A {placeholder} is filled by the code that says it.",
     "config": {

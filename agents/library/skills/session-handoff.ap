@@ -1,0 +1,42 @@
+# session-handoff — writes the memo the next session starts from, when a session is closed to be resumed
+
+TEMPLATE session-memo:
+    ABOUT  what the next session needs to resume the work
+    SLOTS:
+        goal:       TEXT  "the goal of the work, in one sentence"
+        done:       TEXT  "what is finished, and how it was verified"
+        next:       TEXT  "the next step, precise enough to start from"
+        decisions:  TEXT  "the decisions the user confirmed, each in one line"
+        open:       TEXT  "the questions still waiting for the user's answer"
+        unsaved:    TEXT  "the files changed and not committed"
+    BODY:
+        goal: {goal}
+        done: {done}
+        next: {next}
+        decisions: {decisions}
+        open: {open}
+        unsaved: {unsaved}
+    EXAMPLE:
+        goal: publish the package on the registry
+        done: the driver is removed — the tests pass, the package builds without it
+        next: move the block contracts into one reader, starting from the parser check
+        decisions: the schema is a data file; the short template form stays
+        open: whether ABOUT becomes mandatory for agents and stores
+        unsaved: src/config/blocks.json, src/blockContracts.ts
+
+VAR memo AS session-memo
+
+PROCEDURE write-memo:
+    ABOUT  write the memo of this session and keep it for the next one
+    DO  gather from the conversation what was decided, done and left open, and read the uncommitted files from the repository INTO memo
+    DO  leave out what the repository or its history already says
+    MEM!!  {{memo}}
+    DO  show {{memo}} to the user
+
+EXPORT SKILL session-handoff:
+    ABOUT    Load when the user is closing a session they will resume: writes the memo the next session starts from
+    APPLIES  #session-handoff
+    MANDATE  leave the next session what it needs to resume, and nothing more
+
+    WHEN the user is closing a session to resume it later:
+        RUN  write-memo
