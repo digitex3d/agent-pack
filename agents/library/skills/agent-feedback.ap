@@ -92,7 +92,7 @@ PROCEDURE apply-approved-rule:
     IF the compiler or the check passed:
         IN considerations:
             DO  set the record's status to applied
-    ELSE
+    ELSE:
         DO  report the failure, and leave the record approved
 
 STORE considerations:

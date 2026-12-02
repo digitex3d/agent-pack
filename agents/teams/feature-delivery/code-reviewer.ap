@@ -57,7 +57,7 @@ EXPORT AGENT code-reviewer AS reviewer:
             DO  report each breach as a quality finding, with the rule and the line
         IF it is handed a diff:
             DO  mark a finding change when its file is one the diff touches, and outside otherwise
-        ELSE
+        ELSE:
             DO  mark every finding change
         @WITH dry-review:
             DO  review the change it is handed for duplication

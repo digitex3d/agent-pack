@@ -57,7 +57,7 @@ try {
 
   // --- an AS nested deeper (under an IF in the WHEN) is not the trigger's ---
   {
-    const c = await compile('deep', ['    WHEN asked to review:', '        IF the diff is large', '            AS  report', '            DO  split it']);
+    const c = await compile('deep', ['    WHEN asked to review:', '        IF the diff is large:', '            AS  report', '            DO  split it']);
     assert.equal(c.structure.root().body.find(n => n.type === 'when').shape, undefined, 'only an AS written directly in the WHEN shapes it');
   }
 

@@ -79,7 +79,7 @@ PROCEDURE reconcile-with-development:
     DO  compare the change with the wiki pages that describe what it touches
     IF a file in raw/ already covers the change:
         RUN  ingest-raw-file
-    ELSE
+    ELSE:
         DO  flag the pages the change makes outdated, without rewriting their claims
         DO  ask the user to deposit a note in raw/, saying what it has to cover
 

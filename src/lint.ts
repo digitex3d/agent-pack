@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Giuseppe Federico
 import { DECORATOR_MARK, decoratorOf, decoratorItemError, splitDecoratorRest, unknownDecoratorMessage } from './decorators.js';
 import { existsSync, readFileSync } from 'node:fs';
-import { lex, type Token, type Keyword, KEYWORDS, GLOBS_LINE, DOMAIN_LINES, isTriggerKind, opensBlock, type DimensionLine, type DomainLine } from './lexer.js';
+import { isKeyword, isSilent } from './tokenKinds.js';
+import { lex, lexRaw, type Token, type Keyword, KEYWORDS, GLOBS_LINE, DOMAIN_LINES, isTriggerKind, opensBlock, splitControl, type DimensionLine, type DomainLine } from './lexer.js';
 import { parseDomainLine, domainLineIssue } from './domains.js';
 import { ACTION_VERBS } from './actionVerbs.js';
 import { desugar } from './desugar.js';
@@ -23,7 +24,7 @@ import { parseTypeSpec } from './shapeSchema.js';
 import { SLOT_LINE_RE, VERBATIM_REGIONS } from './shapeCompiler.js';
 import { STORE_LIFETIMES } from './storeDrivers/types.js';
 import { stripTrailingColon, buildTree, type Node as TreeNode } from './bundlers/renderTree.js';
-import { condCheckOf, checkedKeyword, sugaredHead, splitMax, maxIssue, type CheckKind, type CheckSite } from './check.js';
+import { CHECK_KINDS, condCheckOf, checkedKeyword, sugaredHead, splitMax, maxIssue, type CheckKind, type CheckSite } from './check.js';
 import { parseVarLine, parseEachHead, isVarKeyword, splitBy, splitInto, takesInto, readsOf } from './vars.js';
 import { splitList, spacedListError, WORD_LIST_LINES } from './lists.js';
 
@@ -156,11 +157,9 @@ function buildExportModel(file: string, body: string, tokens: Token[]): ExportMo
 
   for (const block of blocks) {
     let hasAbout = false;
-    for (const child of block.children) {
-      if (child.type === 'line') {
-        unitBodyLines.add(child.line);
-        if (child.keyword === 'ABOUT') hasAbout = true;
-      }
+    for (const child of unitBodyOf(block.children)) {
+      unitBodyLines.add(child.line);
+      if (child.keyword === 'ABOUT') hasAbout = true;
     }
     // An exported VAR is one line with no body: its declaration says what it is.
     if (block.exported && !hasAbout && !isExportedVar(block)) {
@@ -180,6 +179,19 @@ function buildExportModel(file: string, body: string, tokens: Token[]): ExportMo
   }
 
   return { usesExport, unitBodyLines, errors };
+}
+
+/**
+ * A unit's body as a `topLevelOnly` spec walks it: its line-children, and each
+ * `ELSE:` head with the lines beneath it — an ELSE is no block of its own but the
+ * second branch of the IF before it, so its head (whose body the spec checks) and
+ * its lines stand in the body the IF stands in.
+ */
+function unitBodyOf(children: readonly Node[]): { line: number; keyword: string }[] {
+  return children.flatMap(child => {
+    if ('keyword' in child) return [child];
+    return child.key === 'ELSE' ? [{ line: child.startLine, keyword: child.key }, ...unitBodyOf(child.children)] : [];
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -243,7 +255,7 @@ function handlerFor(spec: LintSpec, keyword: Keyword): KeywordHandler | undefine
 function runLint(spec: LintSpec, file: string, body: string, options: LintOptions): LintError[] {
   const maxLen = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
   const tokens = desugar(lex(body));
-  const errors: LintError[] = lengthErrors(file, tokens, maxLen);
+  const errors: LintError[] = lengthErrors(file, lexRaw(body), maxLen);
 
   // TRANSITIONAL: EXPORT-block files lint metadata in block scope, not file-top.
   // While the ~146 library files still carry file-top metadata they take the
@@ -357,26 +369,14 @@ function triggerHandler(label: 'WHEN' | 'IF', onAccept?: (state: State) => void)
 }
 
 /**
- * IF/ELSE/UNTIL line at `index`: its IF or UNTIL condition is valid, an ELSE
- * comes right after an IF in the same body, and its body is indented ≥ 2 deeper.
+ * IF/ELSE/UNTIL line at `index`: its IF or UNTIL condition is valid, and its
+ * body is indented ≥ 2 deeper. Where an ELSE stands is checkVocabulary's (elseChainError).
  */
 function ifElseErrors(token: KeywordToken, tokens: Token[], index: number, file: string): LintError[] {
   const errors: LintError[] = [];
   if (token.keyword === 'IF' || token.keyword === 'UNTIL') {
     const err = validateTriggerContent(token.rest);
     if (err) errors.push({ file, line: token.line, message: `${token.keyword} trigger: ${err}` });
-  }
-  if (token.keyword === 'ELSE') {
-    // An ELSE is the second branch of an IF before it in the same body (the document
-    // builder binds it to the last one) — never a line of its own.
-    let hasIf = false;
-    for (let previousIndex = index - 1; previousIndex >= 0 && !hasIf; previousIndex--) {
-      const previous = tokens[previousIndex];
-      if (previous.kind === 'blank' || previous.kind === 'comment' || previous.indent > token.indent) continue;
-      if (previous.indent < token.indent) break;
-      hasIf = previous.kind === 'keyword' && previous.keyword === 'IF';
-    }
-    if (!hasIf) errors.push({ file, line: token.line, message: 'ELSE must follow an IF in the same body' });
   }
   const next = nextSubstantive(tokens, index + 1);
   if (next === -1 || tokens[next].indent < token.indent + 2) {
@@ -570,9 +570,9 @@ const ROLE_SPEC: LintSpec = {
     ['EXTENDS',   counts('extendsCount')],
     ['WHEN',      triggerHandler('WHEN', state => { state.hasRule = true; })],
     ...ROLE_RULE_KEYWORDS.map(kw => [kw, compose(accept, flags('hasRule'))] as const),
-    // IF/ELSE heads take the shared branch check: a bare `ELSE` has no rest, so
-    // the generic rule-line handler above would reject it. Listed after the
-    // spread, they override its entries.
+    // IF/ELSE heads take the shared branch check — an ELSE right after its IF,
+    // a body beneath — not the generic rule-line handler above. Listed after
+    // the spread, they override its entries.
     ['IF',        compose(ifElseHandler, flags('hasRule'))],
     ['ELSE',      ifElseHandler],
     ...agentOnlyEntries,
@@ -873,7 +873,7 @@ export function lintFlow(file: string, body: string, options: LintOptions = {}):
 
   // Line length
   const maxLen = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
-  errors.push(...lengthErrors(file, tokens, maxLen));
+  errors.push(...lengthErrors(file, lexRaw(body), maxLen));
 
   // ABOUT required
   if (!/^ABOUT\s+\S/m.test(body)) {
@@ -1097,7 +1097,7 @@ function lintSingleBlockKind(
   const errors: LintError[] = [];
   const kind = key.toLowerCase();
 
-  errors.push(...lengthErrors(file, desugar(lex(body)), options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH));
+  errors.push(...lengthErrors(file, lexRaw(body), options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH));
 
   const blocks = parseBlocks(body).blocks.filter(parsed => parsed.key === key);
   if (blocks.length === 0) {
@@ -1407,6 +1407,62 @@ const REMOVED_KEYWORDS: Record<string, string> = {
   CONTEXT: 'CONTEXT was removed — the form of a DELEGATE says the context: `DELEGATE … BY <agent>` hands over all of it, `DELEGATE … BY <agent> AS <template>` only what the template holds, `FORK …` the conversation itself',
 };
 
+/**
+ * A conditional or loop head written without its block colon — the one form
+ * is `IF <condition>:`, `ELSE IF <condition>:`, `ELSE:`, `UNTIL <condition>:`
+ * (and the checked heads, `IF! <condition>:`, `UNTIL!* <condition> MAX <n>:`).
+ * An ELSE holds no condition of its own: any other text on it is an error too,
+ * and an ELSE IF a plain one — its checked or starred forms are not supported.
+ */
+function headColonError(token: KeywordToken): string | null {
+  const head = token.raw.trim().split(/\s/)[0];
+  if ((CHECK_KINDS as readonly string[]).includes(token.keyword)) {
+    return opensBlock(token) ? null : `${head} opens a block — write \`${head} <condition>:\``;
+  }
+  return token.keyword === 'ELSE' ? elseHeadError(token) : null;
+}
+
+/** What is wrong with an ELSE head as written: `ELSE:` and `ELSE IF <condition>:` are its forms. */
+function elseHeadError(token: KeywordToken): string | null {
+  const rest = token.rest.trim();
+  if (rest === ':') return null;
+  if (rest === '') return 'ELSE opens a block — write `ELSE:`';
+  // A well-formed `ELSE IF <condition>:` was desugared into ELSE + IF (src/desugar.ts): what is left here is not.
+  const word = rest.split(/\s/)[0].replace(/:$/, '');
+  if (splitControl(word)?.keyword !== 'IF') return 'ELSE takes no condition — write `ELSE:`, or `ELSE IF <condition>:`';
+  if (word !== 'IF') return `\`ELSE ${word}\` is not allowed — an ELSE IF takes a plain condition: write \`ELSE:\` with \`${word} <condition>:\` beneath`;
+  if (!opensBlock(token)) return 'ELSE IF opens a block — write `ELSE IF <condition>:`';
+  return stripTrailingColon(rest.slice(word.length)).trim() ? null : 'ELSE IF needs its condition — write `ELSE IF <condition>:`';
+}
+
+/**
+ * Where the ELSE at `index` stands: right after the body of an IF at its level
+ * (blank lines and comments aside) — the chain is IF, any ELSE IF, at most one
+ * ELSE, an `ELSE IF` being desugared into an ELSE holding an IF (src/desugar.ts).
+ */
+function elseChainError(tokens: Token[], index: number): string | null {
+  const siblings = earlierSiblings(tokens, index);
+  const [previous] = siblings;
+  if (previous && isKeyword(previous, 'IF')) return null;
+  if (!siblings.some(sibling => isKeyword(sibling, 'IF'))) return 'ELSE must follow an IF in the same body';
+  return isKeyword(previous, 'ELSE')
+    ? 'an IF takes one ELSE — this one follows another ELSE: merge their bodies, or make the first one `ELSE IF <condition>:`'
+    : `ELSE must come right after the body of its IF — line ${previous.line} stands between them`;
+}
+
+/** The lines before `index` in the body it stands in, nearest first — deeper lines, blank lines and comments aside. */
+function earlierSiblings(tokens: Token[], index: number): Token[] {
+  const { indent } = tokens[index];
+  const siblings: Token[] = [];
+  for (let previousIndex = index - 1; previousIndex >= 0; previousIndex--) {
+    const previous = tokens[previousIndex];
+    if (isSilent(previous) || previous.indent > indent) continue;
+    if (previous.indent < indent) break;
+    siblings.push(previous);
+  }
+  return siblings;
+}
+
 /** What is wrong with a decorator line as written: its key, its items. Resolution is the compiler's. */
 function decoratorLineErrors(key: string, rest: string): string[] {
   const spec = decoratorOf(key);
@@ -1487,6 +1543,10 @@ export function checkVocabulary(file: string, body: string): LintError[] {
       if (token.executor && (token.level ?? 0) > 0) {
         err(token.line, `\`${token.raw.trim().split(/\s/)[0]}\` is not allowed — a condition has one judge: write ${key}! / ${key}!! (a judge decides) or ${key}* / ${key}** (a delegate or a program decides): "${quoteRaw(token)}"`);
       }
+      const colon = headColonError(token);
+      if (colon) err(token.line, colon);
+      const chain = key === 'ELSE' ? elseChainError(tokens, index) : null;
+      if (chain) err(token.line, chain);
       if (key === 'COMPUTE' && splitBy(token.rest)) err(token.line, 'BY ends only an ASK, a DELEGATE or a FORK line — COMPUTE is carried out by a program');
       // A delegation's parts, in their order (src/delegation.ts).
       if (isDelegationVerb(key)) for (const message of delegationLineErrors(key, token.rest)) err(token.line, message);

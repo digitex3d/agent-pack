@@ -17,7 +17,7 @@ EXPORT TEMPLATE ap-statement:
       MUST   open `IN <store>:` to work on a store, `VAR <name>:` to assign a block's final outcome
       MUST   end a DO, COMPUTE or RUN line with INTO <name>; on an ASK, INTO comes after the question, before BY
       MUST   write `WHEN! <condition>:` as sugar for `WHEN <condition>:` + `IF! <condition>:` beneath; never WHEN!!
-    text: TEXT  "the statement body (ELSE takes none); IN, VAR and WHEN! heads end with a colon"
+    text: TEXT  "the statement body (ELSE takes none); IF, ELSE IF, ELSE, UNTIL, IN, VAR and WHEN! heads end with a colon"
   BODY:
     {key} {text}
   EXAMPLE:
@@ -35,7 +35,7 @@ EXPORT TEMPLATE ap-action:
   BODY:
     {steps}
   EXAMPLE:
-    IF the feature already exists
+    IF the feature already exists:
       DO retrieve the existing diagrams and update them
     RUN draw-component-diagram
 
@@ -64,7 +64,7 @@ EXPORT TEMPLATE ap-workflow:
         {body}
   EXAMPLE:
     WHEN asked to design or review a feature's architecture:
-        IF the feature already exists
+        IF the feature already exists:
           DO retrieve the existing diagrams and update them
         RUN draw-component-diagram
 
@@ -96,7 +96,7 @@ EXPORT TEMPLATE ap-block-step:
             NEVER rewrite the code under review
             IF a pattern repeats in three places or more:
                 DO recommend a single source of truth
-            ELSE
+            ELSE:
                 DO report the step as clean
 
 EXPORT TEMPLATE ap-block-flow:
@@ -133,7 +133,7 @@ EXPORT TEMPLATE ap-block-flow:
         IF the review reports no open finding:
             STEP audit for DRY:
                 DELEGATE audit the implementation for DRY violations BY dry-keeper
-        ELSE
+        ELSE:
             RUN escalate-to-maintainer
 
 EXPORT TEMPLATE ap-block-each:
@@ -260,7 +260,7 @@ EXPORT TEMPLATE ap-block-procedure:
         ABOUT  open a bug report card shaped as a bug-card
         APPLIES #product, #planning, #bug
         DO     create the card in the Backlog list
-        IF     the bug has no reproduction steps
+        IF     the bug has no reproduction steps:
           DO   move the card to Needs Clarification
         AS     bug-card
 

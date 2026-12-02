@@ -30,6 +30,7 @@
 
 import type { Token, Keyword } from './lexer.js';
 import { getAliasNames, aliasToCanonical } from './forceLevelConfig.js';
+import { isBlank, isKeyword, isSilent } from './tokenKinds.js';
 import { getLifecycleAliases, lifecycleToWhen } from './lifecycleConfig.js';
 
 export interface AliasRule {
@@ -71,7 +72,7 @@ const ALL_ALIASES = new Map<string, AliasRule['to']>(
  * preserving `kind`, `raw`, `line`, `col`, and `indent` from the source token.
  */
 export function desugar(tokens: Token[]): Token[] {
-  return checkedTriggers(tokens).map(token => {
+  return elseIfChains(checkedTriggers(tokens)).map(token => {
     if (token.kind !== 'keyword') return token;
     const target = ALL_ALIASES.get(token.keyword as string);
     if (!target) return token;
@@ -112,18 +113,70 @@ function checkedTriggers(tokens: Token[]): Token[] {
   if (!tokens.some(isSugar)) return tokens;
   const out: Token[] = [];
   const shifts: { above: number; by: number }[] = [];   // open rewrites: a line deeper than `above` moves by `by`
-  const moved = <T extends Token>(token: T, by: number): T =>
-    by && token.kind !== 'blank' && 'raw' in token ? { ...token, indent: token.indent + by, raw: ' '.repeat(by) + token.raw } : token;
   tokens.forEach((token, index) => {
     if (token.kind !== 'blank') while (shifts.length && token.indent <= shifts[shifts.length - 1].above) shifts.pop();
     const by = shifts.reduce((total, shift) => total + shift.by, 0);
     if (!isSugar(token)) { out.push(moved(token, by)); return; }
-    const body = tokens.slice(index + 1).find(following => following.kind !== 'blank');
-    const step = body && body.indent > token.indent ? body.indent - token.indent : 4;
+    const step = bodyStep(tokens, index);
     const { level: _level, ...plain } = token;
     const line = (keyword: string, indent: number) => `${' '.repeat(indent)}${keyword} ${token.rest}`;
     out.push({ ...plain, indent: token.indent + by, raw: line('WHEN', token.indent + by) });
     out.push({ ...plain, keyword: 'IF' as Keyword, level: 1, indent: token.indent + by + step, raw: line('IF!', token.indent + by + step) });
+    shifts.push({ above: token.indent, by: step });
+  });
+  return out;
+}
+
+/** The indent a rewritten head's body moves by: the body's own step, or the default one when it has none. */
+const DEFAULT_STEP = 4;
+
+/** A token moved `by` columns deeper, its `raw` with it — a blank line has no indent to move. */
+function moved<T extends Token>(token: T, by: number): T {
+  return by && !isBlank(token) && 'raw' in token ? { ...token, indent: token.indent + by, raw: ' '.repeat(by) + token.raw } : token;
+}
+
+/** How much deeper than the head at `index` its body sits. */
+function bodyStep(tokens: Token[], index: number): number {
+  const body = tokens.slice(index + 1).find(following => !isBlank(following));
+  return body && body.indent > tokens[index].indent ? body.indent - tokens[index].indent : DEFAULT_STEP;
+}
+
+/** `ELSE IF <condition>:` as written — a plain IF only: a malformed head is left for the lint to name. */
+const ELSE_IF_RE = /^IF[ \t]+(\S.*:)[ \t]*$/;
+
+/**
+ * `ELSE IF <condition>:` is sugar for an ELSE holding an IF:
+ *
+ *   IF a:            IF a:
+ *       DO one           DO one
+ *   ELSE IF b:   →   ELSE:
+ *       DO two           IF b:
+ *   ELSE:                    DO two
+ *       DO three         ELSE:
+ *                            DO three
+ *
+ * The IF takes the body's indent and the body moves one level deeper; the ELSE
+ * or ELSE IF that continues the chain moves with it — it is the inner IF's — so
+ * a chain of ELSE IFs nests one level per link. Lines outside the chain keep
+ * their place. Both heads keep the source line, and every rewritten `raw` is its
+ * rewritten line, so a re-lex finds nothing left to rewrite (see checkedTriggers).
+ */
+function elseIfChains(tokens: Token[]): Token[] {
+  const isSugar = (token: Token): token is Token & { kind: 'keyword' } => isKeyword(token, 'ELSE') && ELSE_IF_RE.test(token.rest.trim());
+  if (!tokens.some(isSugar)) return tokens;
+  const out: Token[] = [];
+  const shifts: { above: number; by: number }[] = [];   // open rewrites: a line deeper than `above` moves by `by`; an ELSE at `above` continues the chain
+  tokens.forEach((token, index) => {
+    const continues = isKeyword(token, 'ELSE');
+    if (!isSilent(token)) {
+      while (shifts.length && (token.indent < shifts[shifts.length - 1].above || (token.indent === shifts[shifts.length - 1].above && !continues))) shifts.pop();
+    }
+    const by = shifts.reduce((total, shift) => total + shift.by, 0);
+    if (!isSugar(token)) { out.push(moved(token, by)); return; }
+    const step = bodyStep(tokens, index);
+    const indent = token.indent + by;
+    out.push({ ...token, rest: ':', indent, raw: `${' '.repeat(indent)}ELSE:` });
+    out.push({ ...token, keyword: 'IF' as Keyword, rest: token.rest.trim().slice('IF'.length).trim(), indent: indent + step, raw: `${' '.repeat(indent + step)}${token.rest.trim()}` });
     shifts.push({ above: token.indent, by: step });
   });
   return out;

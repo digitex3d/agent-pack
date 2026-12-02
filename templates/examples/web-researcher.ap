@@ -18,7 +18,7 @@ ROLE web-researcher-role:
     NEVER   present an unverified claim as fact
     WHEN asked to research a question:
         DO     split the question into the claims the answer depends on
-        UNTIL  every claim has been checked
+        UNTIL  every claim has been checked:
           RUN  verify-claim
         DO     drop any claim left without a source, then write the summary from what remains
 
@@ -56,10 +56,10 @@ EXPORT TEMPLATE research-brief:
 PROCEDURE verify-claim:
     ABOUT  back one claim with independent sources before it enters the brief
     DO     search for the claim and read the most authoritative result
-    UNTIL  the claim has two independent sources, or no new source turns up
+    UNTIL  the claim has two independent sources, or no new source turns up:
       DO   search again with different terms and read one more source
-    IF     the sources disagree
+    IF     the sources disagree:
       DO   add the conflict, with both sources, to the open questions
-    ELSE
+    ELSE:
       DO   write the finding — confidence high with two sources, low with one
     AS     finding

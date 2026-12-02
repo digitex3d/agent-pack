@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { teamSource } from './helpers/team.mjs';
 
-const { lintProcedure, lintRole } = await import('../dist/src/lint.js');
+const { lintProcedure, lintRole, lintFile } = await import('../dist/src/lint.js');
 const { bundleAgentObject } = await import('../dist/src/compiler/index.js');
 const { buildOrchestrationContent } = await import('../dist/src/orchestrationSection.js');
 const { apxPath } = await import('../dist/src/apx/paths.js');
@@ -27,14 +27,15 @@ try {
   const procedure = ['EXPORT PROCEDURE p:', '    ABOUT    do p', '    LENS-IN  inp', '    DO       answer'].join('\n');
   assert.deepEqual(lintProcedure('procedures/p.ap', procedure).map(e => e.message), [], 'LENS-IN in a procedure file');
 
-  // --- A role file takes a bare ELSE under its WHEN's IF ---
+  // --- A role file takes an ELSE under its WHEN's IF ---
   const role = [
-    'EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked to x:', '        IF  the input is empty',
-    '          DO  ask for input', '        ELSE', '          DO  answer',
+    'EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked to x:', '        IF  the input is empty:',
+    '          DO  ask for input', '        ELSE:', '          DO  answer',
   ].join('\n');
-  assert.deepEqual(lintRole('roles/r.ap', role).map(e => e.message), [], 'bare ELSE in a role file');
-  const orphan = ['EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked to x:', '        DO  answer', '        ELSE', '          DO  ask'].join('\n');
-  assert.ok(lintRole('roles/r.ap', orphan).some(e => /ELSE must follow an IF/.test(e.message)), 'an ELSE without its IF still fails');
+  assert.deepEqual(lintRole('roles/r.ap', role).map(e => e.message), [], 'ELSE in a role file');
+  const orphan = ['EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked to x:', '        DO  answer', '        ELSE:', '          DO  ask'].join('\n');
+  // Where an ELSE stands is the vocabulary check's, which lintFile runs on every file kind.
+  assert.ok(lintFile('roles/r.ap', orphan).some(e => /ELSE must follow an IF/.test(e.message)), 'an ELSE without its IF still fails');
 
   // --- A role's IMPORTs bring their blocks in, and leave no line behind ---
   const lib = join(tmp, 'library');

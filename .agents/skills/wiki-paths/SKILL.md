@@ -375,7 +375,7 @@ You must:
 You must not touch a store's files directly
 
 ## `wiki-files` — every file of the wiki: where it is and what it holds
-Its records live in `stores/wiki-paths/wiki-files.tbl`, from the project root — read and write them only with the commands below, never the file. It survives between sessions — what you write stays.
+Its records live in `stores/wiki-paths/wiki-files.json`, from the project root — read and write them only with the commands below, never the file. It survives between sessions — what you write stays.
 
 Fields:
 - **path** — text — the file's path from the project root — identifies the record
@@ -396,7 +396,7 @@ path identifies a record — putting the same path again updates it, never dupli
 ```
 
 ## `wiki-labels` — the labels available for wiki files, and what each one means
-Its records live in `stores/wiki-paths/wiki-labels.tbl`, from the project root — read and write them only with the commands below, never the file. It survives between sessions — what you write stays.
+Its records live in `stores/wiki-paths/wiki-labels.json`, from the project root — read and write them only with the commands below, never the file. It survives between sessions — what you write stays.
 
 Fields:
 - **label** — text — the label, as one lowercase kebab-case word group — identifies the record
@@ -417,7 +417,7 @@ label identifies a record — putting the same label again updates it, never dup
 ```
 
 ## `wiki-file-labels` — which wiki file has which label, one record per pair
-Its records live in `stores/wiki-paths/wiki-file-labels.tbl`, from the project root — read and write them only with the commands below, never the file. It survives between sessions — what you write stays.
+Its records live in `stores/wiki-paths/wiki-file-labels.json`, from the project root — read and write them only with the commands below, never the file. It survives between sessions — what you write stays.
 
 Fields:
 - **link** — text — the pair, as `<path>#<label>` — identifies the record

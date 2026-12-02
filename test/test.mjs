@@ -306,6 +306,9 @@ await import('./judge.test.mjs');
 // --- IF/ELSE inside a flow STEP: lint, document lines, md, apx flow, Workflow script ---
 await import('./stepIf.test.mjs');
 
+// --- IF/ELSE IF/ELSE/UNTIL heads end with their colon: `ELSE:` the one form, the colon-less heads named errors ---
+await import('./headColon.test.mjs');
+
 // --- PARALLEL EACH: the head, its lint, the list's type, md, apx, Workflow script ---
 await import('./each.test.mjs');
 

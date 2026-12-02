@@ -60,7 +60,8 @@ import { isDelegationVerb, parseDelegation, bindBackgroundWork, parseMark, contr
 import { splitHarness } from '../delegation.js';
 import { shortId } from './ids.js';
 import type { PlacedVariable } from '../exportedVars.js';
-import { introOf, refSuffix, } from '../formulas.js';
+import { FORMULAS, fill, introOf, refSuffix, } from '../formulas.js';
+import { isSilent } from '../tokenKinds.js';
 import { parseForceLevel, toCanonicalKeyword, getIntroByKeyword, forceLevelFamilies } from '../forceLevelConfig.js';
 
 /** Keyword (post-desugar or alias) → family base + numeric force; null force for bullets. */
@@ -71,6 +72,11 @@ function parseForce(keyword: string): { base: string; force: number | null } {
 }
 
 /** Trimmed form of stripTrailingColon — for names/titles read from rests. */
+/** The line before `index` among `nodes`, blank lines and comments aside. */
+function previousLine(nodes: readonly WalkNode[], index: number): WalkNode | undefined {
+  return nodes.slice(0, index).reverse().find(node => !isSilent(node.token));
+}
+
 function stripColon(text: string): string {
   return stripTrailingColon(text).trim();
 }
@@ -259,6 +265,8 @@ export class DocumentBuilder implements BlockCx {
   }
 
   private visit(nodes: WalkNode[], sink: ApNode[], host: ApBlock | null, steps: ApStepNode[]): void {
+    /** The IF node each IF head of these lines made — the one an ELSE right after it binds to. */
+    const branches = new Map<WalkNode | undefined, ApIfNode>();
     let index = 0;
     while (index < nodes.length) {
       const walkNode = nodes[index];
@@ -357,6 +365,7 @@ export class DocumentBuilder implements BlockCx {
       if (kw === 'IF') {
         const split = splitMax(stripTrailingColon(token.rest));
         const node = this.at(new IfNode(split.condition, token.indent), token);
+        branches.set(walkNode, node);
         const bounded = this.executed('IF', node, token, host) || this.checked('IF', node, token, host, steps);
         this.roundsIssue('IF', node.condition, token, bounded, split);
         sink.push(node);
@@ -367,9 +376,11 @@ export class DocumentBuilder implements BlockCx {
         continue;
       }
       if (kw === 'ELSE') {
-        // ELSE is the second branch of the preceding IF, not a node of its own.
-        const prior = [...sink].reverse().find((candidate): candidate is ApIfNode => candidate.type === 'if');
-        this.visit(walkNode.children, prior ? prior.else : sink, host, steps);
+        // ELSE is the second branch of the IF right before it, not a node of its own (an
+        // `ELSE IF` is desugared into an ELSE holding an IF). The lint lets no other ELSE through.
+        const branch = branches.get(previousLine(nodes, index));
+        if (!branch) throw new Error(fill(FORMULAS.messages.document.orphanElse, { file: this.sourcePath, line: token.line }));
+        this.visit(walkNode.children, branch.else, host, steps);
         index++;
         continue;
       }

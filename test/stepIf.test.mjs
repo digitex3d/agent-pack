@@ -27,7 +27,7 @@ const FLOW = [
   '            DO  read the report',                   // 9
   '            IF the report says replan:',            // 10
   '                DO  end the flow',                  // 11
-  '            ELSE',                                  // 12
+  '            ELSE:',                                  // 12
   '                DO  hand the report on',            // 13
   '    STEP close it:',                                // 14
   '        DELEGATE close the release BY builder:',    // 15
@@ -75,8 +75,8 @@ try {
     [7, 'IF/ELSE block body must be indented (Python-style): "IF the audit passed:"'],
     [6, `STEP block requires at least one of: ${STEP_WANTS}`],
   ]);
-  const emptyElse = lintShip('    STEP s:', '        IF a:', '            DO  x', '        ELSE', '        DO  y');
-  assert.deepEqual(emptyElse.map(e => [e.line, e.message]), [[9, 'IF/ELSE block body must be indented (Python-style): "ELSE"']]);
+  const emptyElse = lintShip('    STEP s:', '        IF a:', '            DO  x', '        ELSE:', '        DO  y');
+  assert.deepEqual(emptyElse.map(e => [e.line, e.message]), [[9, 'IF/ELSE block body must be indented (Python-style): "ELSE:"']]);
 
   // --- lint: the branch holds the step's lines; a step names no one, under an IF neither ---
   const inside = lintShip('    STEP s:', '        IF a:', '            BY builder', '            DELEGATE~ trace it INTO paths BY builder',
@@ -91,10 +91,11 @@ try {
   assert.deepEqual(lintShip('    STEP s:', '        DO  x', '        UNTIL done:', '            DO  y').map(e => e.message),
     [`UNTIL is not allowed inside STEP (expected one of: ${STEP_WANTS}, MUST, ALWAYS, SHOULD, MAY, IF, ELSE)`]);
 
-  // --- lint: an ELSE with no IF before it in the same body is rejected ---
-  assert.deepEqual(lintShip('    STEP s:', '        DO  x', '        ELSE', '            DO  y').map(e => [e.line, e.message]),
+  // --- lint: an ELSE with no IF before it in the same body is rejected — the vocabulary check's, which lintFile runs ---
+  const lintShipFile = (...lines) => lintFile(flowFile, ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship', ...lines, ''].join('\n'));
+  assert.deepEqual(lintShipFile('    STEP s:', '        DO  x', '        ELSE:', '            DO  y').map(e => [e.line, e.message]),
     [[8, 'ELSE must follow an IF in the same body']], 'an orphan ELSE in a step');
-  assert.deepEqual(lintShip('    STEP s:', '        DO  x', '        IF a:', '            DO  y', '    STEP t:', '        ELSE', '            DO  z')
+  assert.deepEqual(lintShipFile('    STEP s:', '        DO  x', '        IF a:', '            DO  y', '    STEP t:', '        ELSE:', '            DO  z')
     .map(e => [e.line, e.message]), [[11, 'ELSE must follow an IF in the same body']], 'an IF of another step lends it nothing');
 
   // --- lint: a FLOW holds IF/ELSE and UNTIL, which hold STEP/RUN and nest further ---
@@ -106,7 +107,7 @@ try {
     '            DELEGATE amend the plan BY builder',    // 10
     '        IF the plan is final:',                     // 11
     '            RUN ship',                              // 12
-    '        ELSE',                                      // 13
+    '        ELSE:',                                      // 13
     '            STEP review it:',                       // 14
     '                DELEGATE~ read the plan BY builder', // 15
     '                WAIT ALL',                          // 16
@@ -114,7 +115,7 @@ try {
     '        UNTIL every task is delivered:',            // 18
     '            STEP deliver one:',                     // 19
     '                DO  build the next task',           // 20
-    '    ELSE',                                          // 21
+    '    ELSE:',                                          // 21
     '        RUN ship',                                  // 22
   ];
   assert.deepEqual(lintShip(...FLOW_BRANCHES), [], 'flow-level IF/ELSE and UNTIL lint clean in a flow file');
@@ -139,7 +140,7 @@ try {
     [[8, 'UNTIL block body must be indented (Python-style): "UNTIL done:"']]);
   assert.deepEqual(lintShip('    STEP s:', '        DO  x', '    UNTIL done OR stuck:', '        STEP t:', '            DO  y')
     .map(e => [e.line, e.message]), [[8, 'UNTIL trigger: OR not supported in triggers — write separate rules instead']]);
-  assert.deepEqual(lintShip('    UNTIL done:', '        STEP s:', '            DO  x', '    ELSE', '        STEP t:', '            DO  y')
+  assert.deepEqual(lintShipFile('    UNTIL done:', '        STEP s:', '            DO  x', '    ELSE:', '        STEP t:', '            DO  y')
     .map(e => [e.line, e.message]), [[9, 'ELSE must follow an IF in the same body']], 'an ELSE right after an UNTIL');
 
   // --- lint: a team file takes the STEP contract like a flow file ---

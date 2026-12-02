@@ -180,14 +180,14 @@ try {
   {
     await compiles(['    VAR summary:', '        DO  read the notes', '        DO  write one paragraph']);
     await compiles(['    VAR claim:', '        RUN  judge']);
-    await compiles(['    VAR the-verdict AS verdict:', '        IF the claim holds', '            RUN  judge', '        ELSE', '            DO  reject it']);
-    await compiles(['    VAR draft:', '        UNTIL the draft reads well', '            DO  rewrite it']);
+    await compiles(['    VAR the-verdict AS verdict:', '        IF the claim holds:', '            RUN  judge', '        ELSE:', '            DO  reject it']);
+    await compiles(['    VAR draft:', '        UNTIL the draft reads well:', '            DO  rewrite it']);
     await compiles(['    WHEN asked:', '        VAR answer:', '            DO  work it out INTO answer']);
     await fails(['    VAR x:', '        VAR y:', '            DO  z'], /a\.ap:5 {2}a VAR block holds no VAR/);
     await compiles(['    VAR x:', '        NEVER  guess', '        MUST!  cite a source', '        DO  look it up']);
     await fails(['    VAR x:', '        DO  z', '        AS  note'], /a\.ap:6 {2}AS is not allowed inside VAR — a VAR block's type sits on its head/);
     await fails(['    VAR x:', '        WHEN  asked:', '            DO  z'], /a\.ap:5 {2}WHEN is not allowed inside VAR/);
-    await fails(['    UNTIL done', '        VAR y:', '            DO  z'], /a\.ap:5 {2}a VAR inside UNTIL would declare its variable again on every pass/);
+    await fails(['    UNTIL done:', '        VAR y:', '            DO  z'], /a\.ap:5 {2}a VAR inside UNTIL would declare its variable again on every pass/);
     await fails(['    VAR x', '        DO  z'], /a\.ap:4 {2}`VAR x` has indented lines beneath — missing ':'/);
     await fails(['    VAR g = Hello:'], /a\.ap:4 {2}a module exports a constant/);
     const procedure = write(join(lib, 'procedures', 'p.ap'), ['EXPORT PROCEDURE p:', '    ABOUT  p', '    VAR found:', '        DO  look', '    DO  use {{found}}', '']);
@@ -216,7 +216,7 @@ try {
     await fails(['    VAR x AS verdict:', '        RUN  jot'], /a\.ap:4 {2}`x` is a `verdict`, but this block yields a `note` — a variable keeps one type for its whole life/);
     const later = await compile(['    VAR x:', '        RUN  judge', '    WHEN later:', '        DO  judge again INTO x']);
     assert.ok(later.body.includes('Do judge again\n      Strictly shape your response as — no deviation: `verdict`'), `the inferred type shapes every later assignment:\n${later.body}`);
-    await fails(['    VAR x:', '        IF a', '            RUN  judge', '        ELSE', '            RUN  jot'], /a\.ap:4 {2}`x`: the IF and ELSE branches yield different types — `verdict` and `note`/);
+    await fails(['    VAR x:', '        IF a:', '            RUN  judge', '        ELSE:', '            RUN  jot'], /a\.ap:4 {2}`x`: the IF and ELSE branches yield different types — `verdict` and `note`/);
     await fails(['    VAR x AS! verdict'], /a\.ap:4 {2}`AS!`: the AS of a VAR is its type and takes no force level/);
     await fails(['    VAR x AS missing'], /unknown template `missing`/);
   }
@@ -248,7 +248,7 @@ try {
   {
     const tpl = (structure, name) => structure.all().find(b => b.kind === 'template' && b.name === name).id;
     // an untyped variable: read it, then keep only what fits the template
-    const untyped = await compile(['    VAR found', '    DO  compare {{found AS note}} with last year\'s', '    IF {{found AS note}} is empty', '        DO  stop']);
+    const untyped = await compile(['    VAR found', '    DO  compare {{found AS note}} with last year\'s', '    IF {{found AS note}} is empty:', '        DO  stop']);
     const shaped = `\`found\` (read its value: \`node .agent-pack/apx/a.apx get found\`), keeping only what fits **note** (${tpl(untyped.structure, 'note')}) and shaped as it`;
     assert.ok(untyped.body.includes(`Do compare ${shaped} with last year's`), untyped.body);
     assert.ok(untyped.body.includes(`If ${shaped} is empty:`), 'in a condition too');

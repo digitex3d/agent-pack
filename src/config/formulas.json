@@ -511,6 +511,8 @@
       "unknownField": "`{field}` is no field of a block",
       "badExtends": "it extends `{base}`, which is no block written before it"
     },
+    "document": { "$comment": "What the document builder (src/apdoc/builder.ts) says of a source the lint should have rejected.",
+                  "orphanElse": "{file}:{line}: an ELSE that follows no IF reached the document builder — the lint should have rejected it" },
     "numbers": { "count": "a whole number ≥ 1", "positive": "a number above zero", "nonNegative": "a number ≥ 0" },
     "$comment": "The messages of the commands and the ACP client — what they say when something fails or happens. A {placeholder} is filled by the code that says it.",
     "config": {

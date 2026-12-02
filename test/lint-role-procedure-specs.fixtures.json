@@ -590,7 +590,14 @@
    "  DO thing",
    "  UNTIL something"
   ],
-  "expected": []
+  "expected": [
+   [
+    6,
+    "UNTIL opens a block — write `UNTIL <condition>:`",
+    null,
+    "agents/library/roles/r.ap"
+   ]
+  ]
  },
  {
   "name": "lintFile procedure: UNTIL",
@@ -604,7 +611,14 @@
    "  DO thing",
    "  UNTIL something"
   ],
-  "expected": []
+  "expected": [
+   [
+    6,
+    "UNTIL opens a block — write `UNTIL <condition>:`",
+    null,
+    "agents/library/procedures/p.ap"
+   ]
+  ]
  },
  {
   "name": "role flat: ABOUT",
@@ -698,12 +712,6 @@
   "expected": [
    [
     4,
-    "ELSE must follow an IF in the same body",
-    null,
-    "r.role.ap"
-   ],
-   [
-    4,
     "IF/ELSE block body must be indented (Python-style): \"ELSE something\"",
     null,
     "r.role.ap"
@@ -722,12 +730,6 @@
    "  ELSE something"
   ],
   "expected": [
-   [
-    5,
-    "ELSE must follow an IF in the same body",
-    null,
-    "r.role.ap"
-   ],
    [
     5,
     "IF/ELSE block body must be indented (Python-style): \"ELSE something\"",
@@ -750,12 +752,6 @@
   "expected": [
    [
     5,
-    "ELSE must follow an IF in the same body",
-    null,
-    "p.procedure.ap"
-   ],
-   [
-    5,
     "IF/ELSE block body must be indented (Python-style): \"ELSE something\"",
     null,
     "p.procedure.ap"
@@ -774,12 +770,6 @@
    "  ELSE something"
   ],
   "expected": [
-   [
-    5,
-    "ELSE must follow an IF in the same body",
-    null,
-    "p.procedure.ap"
-   ],
    [
     5,
     "IF/ELSE block body must be indented (Python-style): \"ELSE something\"",
@@ -801,6 +791,12 @@
    "  ELSE something"
   ],
   "expected": [
+   [
+    6,
+    "ELSE takes no condition — write `ELSE:`, or `ELSE IF <condition>:`",
+    null,
+    "agents/library/roles/r.ap"
+   ],
    [
     6,
     "ELSE must follow an IF in the same body",
@@ -828,6 +824,12 @@
    "  ELSE something"
   ],
   "expected": [
+   [
+    6,
+    "ELSE takes no condition — write `ELSE:`, or `ELSE IF <condition>:`",
+    null,
+    "agents/library/procedures/p.ap"
+   ],
    [
     6,
     "ELSE must follow an IF in the same body",
@@ -1460,6 +1462,12 @@
   "expected": [
    [
     6,
+    "IF opens a block — write `IF <condition>:`",
+    null,
+    "agents/library/roles/r.ap"
+   ],
+   [
+    6,
     "IF/ELSE block body must be indented (Python-style): \"IF something\"",
     null,
     "agents/library/roles/r.ap"
@@ -1479,6 +1487,12 @@
    "  IF something"
   ],
   "expected": [
+   [
+    6,
+    "IF opens a block — write `IF <condition>:`",
+    null,
+    "agents/library/procedures/p.ap"
+   ],
    [
     6,
     "IF/ELSE block body must be indented (Python-style): \"IF something\"",
@@ -9048,11 +9062,11 @@
    "  NEVER do b",
    "  WHEN asked:",
    "    DO answer",
-   "  IF a AND b",
+   "  IF a AND b:",
    "    DO c",
-   "  ELSE",
+   "  ELSE:",
    "    DO d",
-   "  UNTIL done",
+   "  UNTIL done:",
    "    DO more",
    "  VAR v",
    "  RUN @main.procedures.p",
@@ -9077,11 +9091,11 @@
    "  NEVER do b",
    "  WHEN asked:",
    "    DO answer",
-   "  IF a AND b",
+   "  IF a AND b:",
    "    DO c",
-   "  ELSE",
+   "  ELSE:",
    "    DO d",
-   "  UNTIL done",
+   "  UNTIL done:",
    "    DO more",
    "  VAR v",
    "  RUN @main.procedures.p",
@@ -9535,17 +9549,10 @@
    "# r",
    "ABOUT r",
    "DO x",
-   "ELSE",
+   "ELSE:",
    "  DO y"
   ],
-  "expected": [
-   [
-    4,
-    "ELSE must follow an IF in the same body",
-    null,
-    "r.role.ap"
-   ]
-  ]
+  "expected": []
  },
  {
   "name": "role bare ELSE without IF (lintFile)",
@@ -9555,7 +9562,7 @@
    "# r",
    "ABOUT r",
    "DO x",
-   "ELSE",
+   "ELSE:",
    "  DO y"
   ],
   "expected": [
@@ -9574,13 +9581,13 @@
   "lines": [
    "# r",
    "ABOUT r",
-   "IF a",
+   "IF a:",
    "DO y"
   ],
   "expected": [
    [
     3,
-    "IF/ELSE block body must be indented (Python-style): \"IF a\"",
+    "IF/ELSE block body must be indented (Python-style): \"IF a:\"",
     null,
     "r.role.ap"
    ]
@@ -9593,13 +9600,13 @@
   "lines": [
    "# r",
    "ABOUT r",
-   "IF a",
+   "IF a:",
    "DO y"
   ],
   "expected": [
    [
     3,
-    "IF/ELSE block body must be indented (Python-style): \"IF a\"",
+    "IF/ELSE block body must be indented (Python-style): \"IF a:\"",
     null,
     "agents/library/roles/r.ap"
    ]
@@ -9612,7 +9619,7 @@
   "lines": [
    "# r",
    "ABOUT r",
-   "IF a OR b",
+   "IF a OR b:",
    "  DO y"
   ],
   "expected": [
@@ -9631,7 +9638,7 @@
   "lines": [
    "# r",
    "ABOUT r",
-   "IF a OR b",
+   "IF a OR b:",
    "  DO y"
   ],
   "expected": [
@@ -9710,7 +9717,7 @@
   "lines": [
    "# r",
    "ABOUT r",
-   "IF a",
+   "IF a:",
    "  THEN DO y"
   ],
   "expected": [
@@ -9729,7 +9736,7 @@
   "lines": [
    "# r",
    "ABOUT r",
-   "IF a",
+   "IF a:",
    "  THEN DO y"
   ],
   "expected": [
@@ -9876,11 +9883,11 @@
    "  NEVER do b",
    "  AS out",
    "  MEM keep",
-   "  IF a",
+   "  IF a:",
    "    DO c",
-   "  ELSE",
+   "  ELSE:",
    "    DO d",
-   "  UNTIL done",
+   "  UNTIL done:",
    "    DO more",
    "  VAR v",
    "  RUN @main.procedures.q",
@@ -9906,11 +9913,11 @@
    "  NEVER do b",
    "  AS out",
    "  MEM keep",
-   "  IF a",
+   "  IF a:",
    "    DO c",
-   "  ELSE",
+   "  ELSE:",
    "    DO d",
-   "  UNTIL done",
+   "  UNTIL done:",
    "    DO more",
    "  VAR v",
    "  RUN @main.procedures.q",
@@ -10299,17 +10306,10 @@
    "# p",
    "ABOUT p",
    "PROCEDURE p",
-   "ELSE",
+   "ELSE:",
    "  DO x"
   ],
-  "expected": [
-   [
-    4,
-    "ELSE must follow an IF in the same body",
-    null,
-    "p.procedure.ap"
-   ]
-  ]
+  "expected": []
  },
  {
   "name": "procedure bare ELSE (lintFile)",
@@ -10319,7 +10319,7 @@
    "# p",
    "ABOUT p",
    "PROCEDURE p",
-   "ELSE",
+   "ELSE:",
    "  DO x"
   ],
   "expected": [
@@ -10339,13 +10339,13 @@
    "# p",
    "ABOUT p",
    "PROCEDURE p",
-   "IF a",
+   "IF a:",
    "DO x"
   ],
   "expected": [
    [
     4,
-    "IF/ELSE block body must be indented (Python-style): \"IF a\"",
+    "IF/ELSE block body must be indented (Python-style): \"IF a:\"",
     null,
     "p.procedure.ap"
    ]
@@ -10359,13 +10359,13 @@
    "# p",
    "ABOUT p",
    "PROCEDURE p",
-   "IF a",
+   "IF a:",
    "DO x"
   ],
   "expected": [
    [
     4,
-    "IF/ELSE block body must be indented (Python-style): \"IF a\"",
+    "IF/ELSE block body must be indented (Python-style): \"IF a:\"",
     null,
     "agents/library/procedures/p.ap"
    ]
@@ -10379,7 +10379,7 @@
    "# p",
    "ABOUT p",
    "PROCEDURE p",
-   "IF a OR b",
+   "IF a OR b:",
    "  DO x"
   ],
   "expected": [
@@ -10399,7 +10399,7 @@
    "# p",
    "ABOUT p",
    "PROCEDURE p",
-   "IF a OR b",
+   "IF a OR b:",
    "  DO x"
   ],
   "expected": [

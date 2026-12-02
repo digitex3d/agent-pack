@@ -8,7 +8,7 @@ PROCEDURE review-duplication:
         DO  read the diff and the code around it
         DO  check the diff added no duplicate
         DO  check a duplicate it meant to remove is gone, not moved: one source left, every caller reaching it
-    ELSE
+    ELSE:
         DO  read the whole code scope the request names
     IF the depth is surface:
         DO  look only for duplicates inside one file

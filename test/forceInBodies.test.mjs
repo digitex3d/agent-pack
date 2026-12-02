@@ -34,7 +34,7 @@ const FLOW = [
   '            IF the report says replan:',            // 12
   '                SHOULD  say why',                   // 13
   '                DO  end the flow',                  // 14
-  '            ELSE',                                  // 15
+  '            ELSE:',                                  // 15
   '                DO  hand the report on',            // 16
   '                MAY  add a note',                   // 17
 ];
@@ -78,8 +78,9 @@ const agentFile = write(join(team, 'builder.ap'), agentBody);
 try {
   // --- lint: a procedure file takes force lines at its top, under IF/ELSE and under UNTIL ---
   const procFile = join(tmp, 'library', 'procedures', 'release.ap');
-  const procBody = ['# release', '', `EXPORT ${PROCEDURE[0]}`, ...PROCEDURE.slice(1),
-    '    ELSE', '        MUST!!  tag it', '        MAY  announce it', ''].join('\n');
+  // The ELSE comes right after its IF's body, before the UNTIL.
+  const procBody = ['# release', '', `EXPORT ${PROCEDURE[0]}`, ...PROCEDURE.slice(1, 7),
+    '    ELSE:', '        MUST!!  tag it', '        MAY  announce it', ...PROCEDURE.slice(7), ''].join('\n');
   assert.deepEqual(lintFile(procFile, procBody), [], 'a procedure file lints clean with force lines');
   assert.deepEqual(lintFile(agentFile, `${agentBody.join('\n')}\n`), [], 'an inline procedure lints clean');
   // DISTILL (D22) was removed: each of its levels is an error that names what replaces it.

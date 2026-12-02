@@ -208,12 +208,12 @@ PROCEDURE choose-new-page-path:
         DO  add the name to that page's aliases, and use that page's path
     ELSE IF a page matched:
         DO  use that page's path
-    ELSE
+    ELSE:
         IF the page's type is uncertain:
             RUN  resolve-boundary-case
         IF the type is entity or concept, and the subject is in fewer than two sources and central to none:
             DO  put the content in a section of an existing page, and derive no new path
-        ELSE
+        ELSE:
             DO  store the page's type, its file name and every basename in the vault INTO path-request
             RUN  derive-page-path INTO new-page-path
 
@@ -236,7 +236,7 @@ PROCEDURE resolve-boundary-case:
     DO  compare the page with typical pages of each candidate type
     IF wiki/log.md records a decision on a similar page:
         DO  follow that decision
-    ELSE
+    ELSE:
         DO  ask the user which type the page is
         DO  record the decision and its reason in wiki/log.md, so that later similar pages go the same way
 

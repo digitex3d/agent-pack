@@ -7,7 +7,7 @@ EXPORT PROCEDURE write-program:
   MUST    write the script and its tests yourself, in the same pass
   NEVER   hardcode a value that arrives as input — read it from the JSON on stdin
   NEVER   leave a decision the block did not state untested
-  IF      `apx run` says a previous version exists
+  IF      `apx run` says a previous version exists:
     DO    copy its folder into the new one, then evolve it — version + 1, previous set to its dst-id
     DO    delete the old folder
   DO      write the manifest, the script and its tests in the folder and the formats `apx run` gave

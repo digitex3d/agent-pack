@@ -93,7 +93,7 @@ try {
 
   // --- IF!: the condition, and the check whose answer decides it ---
   {
-    const { body, structure } = await compile(['    VAR report', '    IF! {{report}} lists no failing test:', '        DO  ship it', '    ELSE', '        DO  fix it']);
+    const { body, structure } = await compile(['    VAR report', '    IF! {{report}} lists no failing test:', '        DO  ship it', '    ELSE:', '        DO  fix it']);
     const id = idOf(structure);
     assert.equal(id, checkId('a', '{{report}} lists no failing test'));
     assert.ok(body.includes(`If \`report\` (read its value: \`node .agent-pack/apx/a.apx get report\`) lists no failing test — run \`node .agent-pack/apx/a.apx check ${id}\`: its answer decides, not your own judgement:`), body);
@@ -103,10 +103,10 @@ try {
 
   // --- IF!!: sealed — in no prompt, in no view of the apx ---
   const SECRET = 'every migration in {{plan}} is reversible';
-  const sealedDoc = await docOf(['    VAR plan', `    IF!! ${SECRET}:`, '        DO  run the migrations', '    ELSE', '        DO  stop and tell the user']);
+  const sealedDoc = await docOf(['    VAR plan', `    IF!! ${SECRET}:`, '        DO  run the migrations', '    ELSE:', '        DO  stop and tell the user']);
   const sealedId = idOf(sealedDoc);
   {
-    const { body } = await compile(['    VAR plan', `    IF!! ${SECRET}:`, '        DO  run the migrations', '    ELSE', '        DO  stop and tell the user']);
+    const { body } = await compile(['    VAR plan', `    IF!! ${SECRET}:`, '        DO  run the migrations', '    ELSE:', '        DO  stop and tell the user']);
     assert.ok(body.includes(`If \`node .agent-pack/apx/a.apx check ${sealedId}\` answers open:\n    Do run the migrations\nElse:\n    Do stop and tell the user`), body);
     assert.ok(!body.includes('reversible'), 'the sealed condition is not in the prompt');
     const blocks = JSON.stringify(JSON.parse(sealedDoc.asJson()).blocks);
@@ -318,7 +318,7 @@ try {
     };
 
     // IF!: the BY agent's check line, in AGENTS.md, `apx flow` and the Workflow script
-    flows(['    STEP judge it:', '        DELEGATE judge the report BY builder:', '            IF! {{report}} says clean:', '                DO  hand it on', '            ELSE', '                DO  send it back']);
+    flows(['    STEP judge it:', '        DELEGATE judge the report BY builder:', '            IF! {{report}} says clean:', '                DO  hand it on', '            ELSE:', '                DO  send it back']);
     const id = checkId('builder', '{{report}} says clean');
     const crewDoc = ApDocument.fromJson((await bundle('crew')).structure.asJson());
     assert.ok(crewDoc.meta.checks?.[id], 'the check is compiled into the team\'s document, with its flow');
@@ -330,7 +330,7 @@ try {
     assert.ok(one.script.includes(`crew.apx check ${id}`), one.script);
 
     // IF!!: sealed in all three
-    flows(['    STEP judge it:', '        DELEGATE judge the report BY builder:', '            IF!! {{report}} shows no regression:', '                DO  hand it on', '            ELSE', '                DO  send it back']);
+    flows(['    STEP judge it:', '        DELEGATE judge the report BY builder:', '            IF!! {{report}} shows no regression:', '                DO  hand it on', '            ELSE:', '                DO  send it back']);
     const sid = checkId('builder', '{{report}} shows no regression');
     const sealed = await views(ApDocument.fromJson((await bundle('crew')).structure.asJson()), 'crew');
     // the team's apx holds the gate: `apx flow`, AGENTS.md and the script name it from the project root

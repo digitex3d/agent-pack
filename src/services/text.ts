@@ -392,11 +392,9 @@ export function renderControlFlow(text: string): string {
     if (token.kind === 'keyword' && CONTROL_FLOW_HEADS[token.keyword]) {
       const indent = ' '.repeat(token.indent);
       const head = CONTROL_FLOW_HEADS[token.keyword]!;
-      if (token.rest) {
-        const rest = token.rest.endsWith(':') ? token.rest.slice(0, -1).trimEnd() : token.rest;
-        return `${indent}${head} ${rest}:`;
-      }
-      return `${indent}${head}:`;
+      // `ELSE:` carries its colon alone in its rest: no text after the head.
+      const rest = token.rest.endsWith(':') ? token.rest.slice(0, -1).trimEnd() : token.rest;
+      return rest ? `${indent}${head} ${rest}:` : `${indent}${head}:`;
     }
     if (token.kind === 'blank') return '';
     return 'raw' in token ? token.raw : '';

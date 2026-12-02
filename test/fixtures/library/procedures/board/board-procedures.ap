@@ -17,7 +17,7 @@ EXPORT PROCEDURE create-bug-card:
   DO      create the card in the Backlog list
   DO      describe the current behavior, the expected behavior, and the steps to reproduce
   DO      assign a priority and evaluate impact
-  IF      the bug has no reproduction steps
+  IF      the bug has no reproduction steps:
     DO    move the card to Needs Clarification
   AS      bug-card
 
@@ -27,12 +27,12 @@ EXPORT PROCEDURE triage-inbox-card:
   DO      classify the card type
   DO      assign a priority
   DO      link the card to a goal or subgoal
-  IF      the card lacks required information
+  IF      the card lacks required information:
     DO    move it to Needs Clarification
-  ELSE
-    IF    the card is not aligned with current goals
+  ELSE:
+    IF    the card is not aligned with current goals:
       DO  move it to Future Ideas
-    ELSE
+    ELSE:
       DO  move it to Ready
 
 EXPORT PROCEDURE verify-ready:
@@ -40,7 +40,7 @@ EXPORT PROCEDURE verify-ready:
   APPLIES #product, #planning, #verify
   DO      verify the card has a type, a priority, and a goal or subgoal
   DO      verify the card has execution criteria and a definition of done
-  IF      any Ready requirement is missing
+  IF      any Ready requirement is missing:
     DO    move the card to Needs Clarification
 
 EXPORT PROCEDURE block-card:
@@ -49,7 +49,7 @@ EXPORT PROCEDURE block-card:
   DO      move the card to Blocked
   DO      state the blocking reason
   DO      identify the next action required to unblock it
-  IF      the card is blocked by another card
+  IF      the card is blocked by another card:
     DO    prioritize the blocking card
 
 EXPORT PROCEDURE review-board-daily:

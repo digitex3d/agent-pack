@@ -123,6 +123,8 @@ export interface Formulas {
     forceLevels: Record<'needsCost' | 'undeclaredCost' | 'noRuleCost', Text>;
     /** What a mistake in blocks.json itself is called (src/blockContracts.ts). */
     blockSchema: Record<'at' | 'noReason' | 'noSet' | 'noBlock' | 'badCount' | 'unknownField' | 'badExtends', Text>;
+    /** What the document builder says of a source the lint should have rejected (src/apdoc/builder.ts). */
+    document: { orphanElse: Text };
     /** What a number must be, as a message says it: `{key} must be {rule}`. */
     numbers: Record<'count' | 'positive' | 'nonNegative', Text>;
     config: Record<'object' | 'unknownKey' | 'mustBe' | 'chatBoss' | 'dashboardBands', Text>;

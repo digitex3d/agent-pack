@@ -213,8 +213,11 @@ const ASYNC_ALT = `(?:${DELEGATION_VERBS.join('|')})${escapeRegex(ASYNC_MARK)}`;
 const KW_GROUP = `(?:${CONTROL_ALT}|${DOMAIN_LINE_ALT}|${ASYNC_ALT}|PROCEDURE\\*{1,2}|!+(?:${FORCE_BASES_ALT})|(?:${FORCE_BASES_ALT})!*|${ALIAS_ALT}|${LIFECYCLE_ALT}|${STATIC_ALT})`;
 
 const KEYWORD_WITH_REST_RE = new RegExp(`^([ \\t]*)(${KW_GROUP})[ \\t]+(.+?)[ \\t]*$`);
-// Keywords that stand alone on a line: IF, ELSE, PARALLEL and the DISTILL levels.
+// Keywords that stand alone on a line: IF, ELSE, PARALLEL and the DISTILL levels —
+// still lexed bare, so the lint names what each lacks (a bare ELSE: its colon).
 const KEYWORD_BARE_RE = /^([ \t]*)(IF|ELSE|PARALLEL|!?DISTILL!{0,2})[ \t]*$/;
+// `ELSE:` — the else head, its block colon carried in its rest as a bare lifecycle hook's is.
+const ELSE_HEAD_RE = /^([ \t]*)(ELSE)[ \t]*(?<colon>:)[ \t]*$/;
 
 // Lifecycle hook opener: `ON-X` or `ON-X:` (bare keyword, optional block colon).
 // The optional trailing colon is captured into the keyword's rest so a colon
@@ -370,12 +373,12 @@ export function lexRaw(source: string): Token[] {
       continue;
     }
 
-    const bare = raw.match(KEYWORD_BARE_RE);
+    const bare = raw.match(KEYWORD_BARE_RE) ?? raw.match(ELSE_HEAD_RE);
     if (bare) {
       out.push({
         kind: 'keyword', line, col, indent,
         keyword: bare[2] as Keyword,
-        rest: '',
+        rest: bare.groups?.colon ?? '',   // the block colon of `ELSE:`
         raw,
       });
       continue;
