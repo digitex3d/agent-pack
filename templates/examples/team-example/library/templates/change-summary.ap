@@ -12,8 +12,10 @@ EXPORT TEMPLATE change-summary:
     files: {files}
     tests: {tests}
     risks: {risks}
+  :BODY
   EXAMPLE:
     change: validate the email field before saving a user
     files: src/users/create.ts, test/users/create.test.ts
     tests: passed
     risks: the regex rejects addresses with a plus sign
+  :EXAMPLE

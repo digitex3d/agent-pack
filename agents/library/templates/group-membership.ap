@@ -13,8 +13,10 @@ EXPORT TEMPLATE group-membership:
         declared on each member: {marker}
         read by: {reader}
         replaces: {replaces}
+    :BODY
     EXAMPLE:
         group: the retired keywords — the lexer's keyword table in src/lexer.ts
         declared on each member: `retired: '<its rewrite>'` on the keyword's entry in that table
         read by: the lint's retired-keyword check in src/lint.ts
         replaces: the REMOVED_KEYWORDS list in src/lint.ts
+    :EXAMPLE

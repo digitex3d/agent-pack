@@ -18,3 +18,4 @@ EXPORT TEMPLATE feature-brief:
 
         out of scope:
         {out-of-scope}
+    :BODY

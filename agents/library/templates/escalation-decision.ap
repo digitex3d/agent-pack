@@ -8,3 +8,4 @@ EXPORT TEMPLATE escalation-decision:
     BODY:
         action: {action}
         accepted: {accepted}
+    :BODY

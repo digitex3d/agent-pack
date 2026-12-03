@@ -16,6 +16,7 @@ TEMPLATE session-memo:
         decisions: {decisions}
         open: {open}
         unsaved: {unsaved}
+    :BODY
     EXAMPLE:
         goal: publish the package on the registry
         done: the driver is removed — the tests pass, the package builds without it
@@ -23,6 +24,7 @@ TEMPLATE session-memo:
         decisions: the schema is a data file; the short template form stays
         open: whether ABOUT becomes mandatory for agents and stores
         unsaved: src/config/blocks.json, src/blockContracts.ts
+    :EXAMPLE
 
 VAR memo AS session-memo
 

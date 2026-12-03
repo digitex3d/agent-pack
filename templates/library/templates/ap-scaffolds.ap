@@ -20,8 +20,10 @@ EXPORT TEMPLATE ap-statement:
     text: TEXT  "the statement body (ELSE takes none); IF, ELSE IF, ELSE, UNTIL, IN, VAR and WHEN! heads end with a colon"
   BODY:
     {key} {text}
+  :BODY
   EXAMPLE:
     DO retrieve the existing diagrams and update them
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-action:
   ABOUT   an imperative action body — the ordered statements a procedure or workflow runs
@@ -34,10 +36,12 @@ EXPORT TEMPLATE ap-action:
       MUST   never nest a VAR inside an UNTIL or inside another VAR block — reassign with INTO
   BODY:
     {steps}
+  :BODY
   EXAMPLE:
     IF the feature already exists:
       DO retrieve the existing diagrams and update them
     RUN draw-component-diagram
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-rule:
   ABOUT   scaffold for one force-level directive line — the unit a policy's or role's rules are built from
@@ -49,8 +53,10 @@ EXPORT TEMPLATE ap-rule:
     rule:  TEXT  "the directive — one imperative the agent must follow"
   BODY:
     {force} {rule}
+  :BODY
   EXAMPLE:
     ALWAYS  validate every input crossing a trust boundary
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-workflow:
   ABOUT   scaffold for one WHEN-triggered workflow block — a conditional behaviour a role or agent runs
@@ -62,11 +68,13 @@ EXPORT TEMPLATE ap-workflow:
   BODY:
     WHEN {trigger}:
         {body}
+  :BODY
   EXAMPLE:
     WHEN asked to design or review a feature's architecture:
         IF the feature already exists:
           DO retrieve the existing diagrams and update them
         RUN draw-component-diagram
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-block-step:
   ABOUT   scaffold for a STEP — a label grouping the lines whoever runs the flow carries out
@@ -89,6 +97,7 @@ EXPORT TEMPLATE ap-block-step:
   BODY:
     STEP {label}:
         {actions}
+  :BODY
   EXAMPLE:
     STEP audit for DRY:
         DELEGATE audit the implementation for DRY violations BY dry-keeper:
@@ -98,6 +107,7 @@ EXPORT TEMPLATE ap-block-step:
                 DO recommend a single source of truth
             ELSE:
                 DO report the step as clean
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-block-flow:
   ABOUT   scaffold for a FLOW — ordered STEP and RUN nodes, IF/ELSE/UNTIL around them; referenced by RUN
@@ -118,6 +128,7 @@ EXPORT TEMPLATE ap-block-flow:
   BODY:
     FLOW {flow-name}:
         {steps}
+  :BODY
   EXAMPLE:
     FLOW simple-task:
         STEP implement the change:
@@ -135,6 +146,7 @@ EXPORT TEMPLATE ap-block-flow:
                 DELEGATE audit the implementation for DRY violations BY dry-keeper
         ELSE:
             RUN escalate-to-maintainer
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-block-each:
   ABOUT   scaffold for an EACH — inside a STEP, its DELEGATE and FORK lines run once per list element, all at once
@@ -155,6 +167,7 @@ EXPORT TEMPLATE ap-block-each:
   BODY:
     EACH {item} IN {list} MAX {max}:
         {lines}
+  :BODY
 
 EXPORT TEMPLATE ap-block-agent:
   ABOUT   scaffold for an agent-pack AGENT block — fill the slots to emit a valid `AGENT …:` definition, with or without AS
@@ -177,12 +190,14 @@ EXPORT TEMPLATE ap-block-agent:
         ABOUT    {about}
         MANDATE  {mandate}
         {rules}
+  :BODY
   EXAMPLE:
     @WITHIN wiki
     EXPORT AGENT architect AS software-architect:
         ABOUT    Maintains the application architecture as PlantUML diagrams stored in the project wiki
         MANDATE  keep architecture diagrams current, consistent, and organized in the project wiki
         MUST     store every diagram in the project wiki — never write diagram files directly
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-block-role:
   ABOUT   scaffold for a ROLE — a generic craft several agents share via AS; an agent's own identity stays in the agent
@@ -205,6 +220,7 @@ EXPORT TEMPLATE ap-block-role:
         APPLIES    {tags}
         {rules}
         {workflows}
+  :BODY
   EXAMPLE:
     EXPORT ROLE software-architect:
         ABOUT      keeps the system legible as a small set of consistent PlantUML diagrams
@@ -212,6 +228,7 @@ EXPORT TEMPLATE ap-block-role:
         APPLIES    #architecture, #plantuml
         ALWAYS  model the system as nodes and labelled edges, never prose
         NEVER   leave a dependency edge without a protocol and an intent
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-block-policy:
   ABOUT   scaffold for a POLICY — ABOUT plus ALWAYS/NEVER assertions, no control flow and no triggers
@@ -230,12 +247,14 @@ EXPORT TEMPLATE ap-block-policy:
         ABOUT    {about}
         APPLIES  {applies}
         {rules}
+  :BODY
   EXAMPLE:
     EXPORT POLICY security:
         ABOUT    baseline security rules every agent respects
         APPLIES  #security, #baseline, universal
         ALWAYS  validate every input crossing a trust boundary
         NEVER   commit credentials, .env files, or private keys
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-block-procedure:
   ABOUT   scaffold for a PROCEDURE — an ordered DO/RUN routine with optional IF/ELSE/UNTIL and an output shape
@@ -255,6 +274,7 @@ EXPORT TEMPLATE ap-block-procedure:
         APPLIES {tags}
         {body}
         AS     {shape}
+  :BODY
   EXAMPLE:
     EXPORT PROCEDURE create-bug-card:
         ABOUT  open a bug report card shaped as a bug-card
@@ -263,6 +283,7 @@ EXPORT TEMPLATE ap-block-procedure:
         IF     the bug has no reproduction steps:
           DO   move the card to Needs Clarification
         AS     bug-card
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-block-dimension:
   ABOUT   scaffold for a DIMENSION — an answer implicit in source files, worked out once and kept by the apx
@@ -293,6 +314,7 @@ EXPORT TEMPLATE ap-block-dimension:
         EACH    {each}
         STORE   {store}
         {rules}
+  :BODY
   EXAMPLE:
     EXPORT DIMENSION pseudocode:
         ABOUT   what each function does, step by step, in plain words
@@ -300,6 +322,7 @@ EXPORT TEMPLATE ap-block-dimension:
         EACH    function
         STORE   steps-table
         MUST    write one step per decision the code takes
+  :EXAMPLE
 
 EXPORT TEMPLATE ap-vars-line:
   ABOUT   one EXPORT VAR line of a library module — a constant, a SESSION hand-off or a private variable
@@ -314,5 +337,7 @@ EXPORT TEMPLATE ap-vars-line:
       MUST   never put a secret in a constant — it is compiled into the agent's output
   BODY:
     EXPORT {scope} VAR {name} {tail}
+  :BODY
   EXAMPLE:
     EXPORT SESSION VAR plan AS implementation-plan
+  :EXAMPLE

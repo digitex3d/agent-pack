@@ -9,5 +9,7 @@ EXPORT TEMPLATE judge-do-condition:
       SHOULD carry no 'if', 'when', 'unless' or 'in case' clause on the action; 'before X', 'for each X' are fine
   BODY:
     DO {action}
+  :BODY
   EXAMPLE:
     DO run npm test before declaring done
+  :EXAMPLE

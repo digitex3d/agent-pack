@@ -12,8 +12,10 @@ EXPORT TEMPLATE duplicate:
         - [{kind}] {claim}
           source: {source}
           {copies}
+    :BODY
     EXAMPLE:
         - [found] the VAT rate is written by hand in two files, and changes when the law does
           source: a VAT_RATE constant in src/invoices/tax.ts
           - src/invoices/parse.ts:63 — `const vat = amount * 0.2;`
           - src/invoices/total.ts:18 — `return net * 1.2;`
+    :EXAMPLE

@@ -10,6 +10,7 @@ EXPORT TEMPLATE judge-program-vague:
         NO   Every detail the result depends on is written in `line` or is one of `inputs`, so a programmer can implement it without guessing.
   BODY:
     {line}
+  :BODY
   EXAMPLE:
     the total is rounded → must guess: rounding mode and decimals
     total is rounded half up to 2 decimals → nothing to guess
@@ -17,3 +18,4 @@ EXPORT TEMPLATE judge-program-vague:
     if size_kb is above 500 → nothing to guess (size_kb is an input)
     convert the amount using the rate → must guess: which rate
     amount_eur = amount × eur_rate → nothing to guess (eur_rate is an input)
+  :EXAMPLE

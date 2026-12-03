@@ -6,3 +6,4 @@ EXPORT TEMPLATE feature-diff:
         diff:  TEXT  "the feature's diff, new files included, none of the older uncommitted work"
     BODY:
         {diff}
+    :BODY

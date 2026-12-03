@@ -9,3 +9,4 @@ EXPORT TEMPLATE test-report:
     BODY:
         command: {command}
         {cases}
+    :BODY

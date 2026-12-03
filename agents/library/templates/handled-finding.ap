@@ -8,3 +8,4 @@ EXPORT TEMPLATE handled-finding:
         handling:  ENUM[fixed, accepted, open]  "fixed, accepted by the user, or still open"
     BODY:
         - [{handling}] {kind}: {finding}
+    :BODY

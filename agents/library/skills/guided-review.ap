@@ -17,9 +17,11 @@ TEMPLATE review-zone:
     BODY:
         - [{severity}] [{kind}] {file}:{line} — {why}
           smell: {smell} — refactoring: {refactoring}
+    :BODY
     EXAMPLE:
         - [medium] [smell] src/apx/engine.ts:1450 — the method checks the zones, commits the copy and prints the summary
           smell: mixed responsibilities — refactoring: Extract Function
+    :EXAMPLE
 
 TEMPLATE review-zones:
     ABOUT  the critical zones selected for the walk, the most severe first
@@ -27,6 +29,7 @@ TEMPLATE review-zones:
         zones:  LIST <review-zone>  "at most 5 zones, the most severe first, or none"
     BODY:
         {zones}
+    :BODY
 
 TEMPLATE walked-zone:
     ABOUT  one zone of the walk, and what the user decided on it
@@ -36,9 +39,11 @@ TEMPLATE walked-zone:
     BODY:
         {zone}
           decision: {decision}
+    :BODY
     EXAMPLE:
         - [high] [defect] src/cli/quality.ts:42 — the exit code ignores a tool that failed, so a broken check passes
           decision: noted
+    :EXAMPLE
 
 TEMPLATE guided-review-summary:
     ABOUT  how the guided review ended: each zone shown and the user's decision on it
@@ -50,6 +55,7 @@ TEMPLATE guided-review-summary:
 
         zones:
         {zones}
+    :BODY
 
 TEMPLATE smell-zones:
     ABOUT  every code smell the skim found, the most severe first
@@ -57,6 +63,7 @@ TEMPLATE smell-zones:
         zones:  LIST <review-zone>  "one smell per zone, each of kind smell, or none"
     BODY:
         {zones}
+    :BODY
 
 VAR zones AS review-zones
 VAR smells AS smell-zones

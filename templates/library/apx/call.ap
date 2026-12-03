@@ -28,6 +28,7 @@ EXPORT TEMPLATE call:
       "phase": "{phase}",
       "next": "{next}"
     }
+  :BODY
   EXAMPLE:
     {
       "goal": "I fix the crash of the date parser.",
@@ -36,3 +37,4 @@ EXPORT TEMPLATE call:
       "phase": "implement the feature",
       "next": "I commit the fix."
     }
+  :EXAMPLE

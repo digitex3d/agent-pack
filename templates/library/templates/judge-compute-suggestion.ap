@@ -10,6 +10,7 @@ EXPORT TEMPLATE judge-compute-suggestion:
         NO   it needs judgment, interpretation, understanding or writing of language, choosing, explaining, or talking to someone — or it reads, extracts or copies values out of a file, a document or a text
   BODY:
     DO {action}
+  :BODY
   EXAMPLE:
     sum the totals of invoices → a calculation: a program could do it
     write a polite reminder to the client → needs judgment and language
@@ -17,3 +18,4 @@ EXPORT TEMPLATE judge-compute-suggestion:
     decide which bug to fix first → needs judgment
     read the amounts printed on the receipt file → needs reading a document
     read the deadline from the request file the user names → needs reading a document
+  :EXAMPLE

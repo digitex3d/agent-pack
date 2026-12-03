@@ -10,5 +10,7 @@ EXPORT TEMPLATE cleanup-finding:
         fix:      TEXT MAX_WORDS 30  "the helper to call, the simpler form, the cheaper alternative or the deeper change"
     BODY:
         - {file}:{line} — {summary} — cost: {cost} — fix: {fix}
+    :BODY
     EXAMPLE:
         - src/apdoc/blocks.ts:829 — slices a reference's name by hand — cost: a second rule for a name that addressName already gives — fix: call addressName from src/apdoc/ids.ts
+    :EXAMPLE

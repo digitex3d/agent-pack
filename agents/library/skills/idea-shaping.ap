@@ -71,6 +71,7 @@ TEMPLATE idea-card:
 
         ## Out of scope
         {out-of-scope}
+    :BODY
     EXAMPLE:
         **Skills to shape and file a new idea** — 2026-11-17
 
@@ -106,6 +107,7 @@ TEMPLATE idea-card:
         ## Out of scope
         judging or ranking the idea
         moving, archiving or editing any other card
+    :EXAMPLE
 
 VAR card AS idea-card
 

@@ -71,8 +71,10 @@ Produce **duplication-review** by filling this layout — replace every `{slot}`
 
 scope: {scope}
 depth: {depth}
+
 findings:
 {findings}
+
 not-verified: {not-verified}
 
 Fields:

@@ -10,6 +10,8 @@ EXPORT TEMPLATE judge-do-line:
       SHOULD write exactly one imperative verb for the agent — a list of objects is fine; subclause verbs don't count
   BODY:
     {keyword} {action}
+  :BODY
   EXAMPLE:
     DO run npm test before declaring done
     MUST commit locally only
+  :EXAMPLE

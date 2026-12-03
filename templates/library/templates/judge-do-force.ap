@@ -9,5 +9,7 @@ EXPORT TEMPLATE judge-do-force:
       SHOULD not open with a word setting how firmly to act, like 'never', 'always', 'must', 'do not' or 'make sure'
   BODY:
     DO {action}
+  :BODY
   EXAMPLE:
     DO run npm test before declaring done
+  :EXAMPLE

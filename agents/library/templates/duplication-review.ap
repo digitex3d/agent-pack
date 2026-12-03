@@ -16,3 +16,4 @@ EXPORT TEMPLATE duplication-review:
         {findings}
 
         not-verified: {not-verified}
+    :BODY

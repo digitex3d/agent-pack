@@ -9,3 +9,4 @@ EXPORT TEMPLATE cleanup-review:
     BODY:
         angle: {angle}
         {findings}
+    :BODY

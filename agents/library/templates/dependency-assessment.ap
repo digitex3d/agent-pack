@@ -12,6 +12,7 @@ EXPORT TEMPLATE dependency-assessment:
         package: {package}
         {criteria}
         verdict: {verdict} — {reasons}
+    :BODY
     EXAMPLE:
         package: picomatch@4.0.2
         - license: MIT, compatible with Apache-2.0 (npm view picomatch license)
@@ -20,3 +21,4 @@ EXPORT TEMPLATE dependency-assessment:
         - vulnerabilities: none (osv.dev query, npm audit on a scratch install)
         - transitive dependencies: 0 (npm view picomatch dependencies)
         verdict: recommended — permissive license, no dependency, no known vulnerability, used across the ecosystem
+    :EXAMPLE

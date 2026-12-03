@@ -8,3 +8,4 @@ EXPORT TEMPLATE dependency-criterion:
         source:     TEXT MAX_WORDS 12  "the command or URL it was read from"
     BODY:
         - {criterion}: {value} ({source})
+    :BODY

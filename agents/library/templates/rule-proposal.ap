@@ -36,6 +36,7 @@ EXPORT TEMPLATE rule-proposal:
         file: {file}
         text: {text}
         overlap: {overlap}
+    :BODY
     EXAMPLE:
         record: 2026-10-30-single-step-flows
         verdict: rule
@@ -47,3 +48,4 @@ EXPORT TEMPLATE rule-proposal:
         file: templates/library/templates/ap-scaffolds.ap
         text: NEVER  write a FLOW whose whole body is one STEP holding one DELEGATE
         overlap: none
+    :EXAMPLE

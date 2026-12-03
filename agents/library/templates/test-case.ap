@@ -9,3 +9,4 @@ EXPORT TEMPLATE test-case:
         detail:     TEXT MAX_WORDS 40  "the failure as the run printed it, or none"
     BODY:
         - [{result}] {criterion} — {test}: {detail}
+    :BODY

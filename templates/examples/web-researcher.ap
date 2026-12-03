@@ -30,8 +30,10 @@ TEMPLATE finding:
     sources:    TEXT                   "each source as <url> (<publication date>)"
   BODY:
     - {claim} [{confidence}] — {sources}
+  :BODY
   EXAMPLE:
     - Paris hosted the 2024 Olympics [high] — https://olympics.com (2024-08-11), https://bbc.com/sport (2024-08-12)
+  :EXAMPLE
 
 EXPORT TEMPLATE research-brief:
   ABOUT  the web-researcher's answer — summary, cited findings, open questions
@@ -46,12 +48,14 @@ EXPORT TEMPLATE research-brief:
     {findings}
     sources read: {source-count}
     open questions: {open-questions}
+  :BODY
   EXAMPLE:
     summary: Paris hosted the 2024 Summer Olympics.
     findings:
     - Paris hosted the 2024 Olympics [high] — https://olympics.com (2024-08-11), https://bbc.com/sport (2024-08-12)
     sources read: 3
     open questions: none
+  :EXAMPLE
 
 PROCEDURE verify-claim:
     ABOUT  back one claim with independent sources before it enters the brief
