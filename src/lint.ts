@@ -17,7 +17,7 @@ import { parseBlocks, agentNestedBlocks, exportedVar, readExportedVar, isExporte
 import { isExportFile } from './services/text.js';
 import { agentAsText } from './definitionArgs.js';
 import { isDelegationVerb, delegationLineErrors, waitLineErrors, markLineErrors, concurrencyErrors, parseDelegation, WAIT_VERB, MARK_VERB } from './delegation.js';
-import { kindFromDir, unitNameFromPath } from './ingest.js';
+import { kindFromDir, unitNameFromPath, type IngestKind } from './ingest.js';
 import { plugins, pluginOf, pluginOfKey, recordOfLines, lineIssues } from './plugins.js';
 import { BLOCK_TYPES, blockTypeOf, EXPORT_MODIFIER, AGENT_KEYS, PLUGIN_KEY, OPERATION_KEY, MAIN_KEY } from './blockTypes.js';
 import { COMPUTE_SECTIONS, executorMark, returnShape, splitExecutorMark } from './executor.js';
@@ -1802,13 +1802,54 @@ function withoutExportedVars(body: string): { body: string; onlyVars: boolean } 
   return { body: lines.join('\n'), onlyVars: rest.length === 0 };
 }
 
+/** The lint of one kind of file: the errors of its text. */
+type KindLint = (file: string, body: string) => LintError[];
+
+/**
+ * The kinds with no lint of their own: skill and tool (an agent's block shape),
+ * agent (recognised by content, never by folder) and generic (no kind-folder).
+ */
+type UnlintedKind = 'skill' | 'tool' | 'agent' | 'generic';
+
+/**
+ * Each kind's own lint, looked up by the kind its folder names. Keyed by
+ * IngestKind, the kinds of the one kind registry (src/ingest.ts): a kind added
+ * there does not compile until it gets its lint here or joins UnlintedKind.
+ */
+const KIND_LINTS: Record<Exclude<IngestKind, UnlintedKind>, KindLint> = {
+  policy: lintPolicy,
+  procedure: lintProcedure,
+  role: lintRole,
+  template: lintTemplate,
+  flow: lintFlow,
+  store: lintStore,
+  dimension: lintDimension,
+  domain: lintDomain,
+};
+
+/** Whether a kind has its own lint — an own key only, so a plugin named `constructor` is not Object's. */
+function hasOwnLint(kind: string): kind is keyof typeof KIND_LINTS {
+  return Object.hasOwn(KIND_LINTS, kind);
+}
+
+/** A file of a kind with no lint: a `.ap` holds agent blocks (agents, teams, tools, skills), any other file nothing to check. */
+function lintUnkinded(file: string, body: string): LintError[] {
+  return file.endsWith('.ap') ? lintAgentBlocks(file, body) : [];
+}
+
+/**
+ * The lint of a kind: its own; else, for a plugin's kind, the single-block lint
+ * checked by the plugin's record; else the agent blocks' lint of a `.ap` file.
+ */
+function lintOfKind(kind: IngestKind): KindLint {
+  if (hasOwnLint(kind)) return KIND_LINTS[kind];
+  const plugin = pluginOf(kind);
+  if (plugin) return (file, body) => lintSingleBlockKind(file, body, plugin.key, block => pluginBlockErrors(file, [block]));
+  return lintUnkinded;
+}
+
 function lintByKind(file: string, body: string): LintError[] {
-  if (LEGACY_AGENT_DIR_RE.test(file)) {
-    return [{
-      file, line: 1,
-      message: 'retired layout: agents are flat `<name>.ap` files holding an EXPORT AGENT block, not `definitions/<name>/agent.ap`',
-    }];
-  }
+  if (LEGACY_AGENT_DIR_RE.test(file)) return [{ file, line: 1, message: SAY_LAYOUT.retiredAgentDir }];
   // Agent and orchestration files are validated by `lintAgentBlocks`. They are
   // recognised by content, ahead of the dir switch, because they carry FLOW/ROLE
   // blocks that are NOT the file's kind and may sit under a build-output
@@ -1830,23 +1871,8 @@ function lintByKind(file: string, body: string): LintError[] {
   // lives under names the linter, never a suffix and never a block. A loose
   // `policies/x.ap` holding only ALWAYS/NEVER lines is still a policy.
   // `kindFromDir` derives this from the one kind registry.
-  switch (kindFromDir(file)) {
-    case 'policy':    return lintPolicy(file, body);
-    case 'procedure': return lintProcedure(file, body);
-    case 'role':      return lintRole(file, body);
-    case 'template':  return lintTemplate(file, body);
-    case 'flow':      return lintFlow(file, body);
-    case 'store':     return lintStore(file, body);
-    case 'dimension': return lintDimension(file, body);
-    case 'domain':    return lintDomain(file, body);
-  }
-  const plugin = pluginOf(kindFromDir(file));
-  if (plugin) return lintSingleBlockKind(file, body, plugin.key, block => pluginBlockErrors(file, [block]));
-  // tool / generic (agents, teams, orchestration): a `.ap` holding an
-  // `EXPORT AGENT … AS …` block or the file-top AS/MANDATE form — validated by
-  // `lintAgentBlocks`. Tools have no dedicated linter and inline cleanly here.
-  if (file.endsWith('.ap'))           return lintAgentBlocks(file, body);
-  return [];
+  const lint = lintOfKind(kindFromDir(file));
+  return lint(file, body);
 }
 
 /**

@@ -1,0 +1,43 @@
+# cleaner — walks a diff function by function against a closed style checklist, and never edits a file
+IMPORT reviewer FROM @main.roles
+IMPORT style-only FROM @main.policies
+
+TEMPLATE style-finding:
+    ABOUT  one breach of the style checklist, in one function of the diff
+    SLOTS:
+        file:      TEXT  "the file, from the project root"
+        function:  TEXT  "the function the finding is in, or `top level` outside any function"
+        line:      NUMBER >=1  "the line the finding is on"
+        rule:      ENUM[short-name, redundant-comment, commented-code, unused-import, inline-literal, typo, formatting]  "the checklist rule the line breaks"
+        fix:       TEXT MAX_WORDS 15  "the exact replacement, or the lines to remove"
+    BODY:
+        - {file}:{line} ({function}) {rule} — {fix}
+    :BODY
+    EXAMPLE:
+        - src/apx/engine.ts:42 (resolveStep) short-name — rename `s` to `step`
+    :EXAMPLE
+
+TEMPLATE style-review:
+    ABOUT  every breach of the style checklist in a diff, function by function
+    SLOTS:
+        findings:  LIST <style-finding>  "one per breach, in the order of the diff, or none"
+    BODY:
+        {findings}
+    :BODY
+
+EXPORT AGENT cleaner AS reviewer:
+    ABOUT     Walks a diff function by function against a closed style checklist — names, comments, dead code, literals, typos, formatting
+    MANDATE   report every breach of the style checklist in the diff, and fix nothing
+    BUDGET    cheap
+    LENS-OUT  style-review
+
+    WHEN asked to review a diff for style:
+        DO  list the functions the diff adds or changes
+        DO  check each function against the checklist, one at a time, reading only the lines the diff adds or changes
+        DO  report short-name for a local name of one letter or an abbreviation, with the whole-word name
+        DO  report redundant-comment for a comment that repeats what its line says
+        DO  report commented-code for code left in a comment
+        DO  report unused-import for an import no line of the file uses
+        DO  report inline-literal for a message text or a fixed value written inside a call
+        DO  report typo for a misspelt word in a name, a comment or a message
+        DO  report formatting for a line whose indentation, spacing or quotes differ from the rest of its file

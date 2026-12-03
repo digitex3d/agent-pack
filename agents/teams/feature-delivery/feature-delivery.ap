@@ -2,11 +2,12 @@
 IMPORT feature-diff, feature-brief FROM @main.templates
 IMPORT clarify-task FROM @main.procedures
 IMPORT brief, design, build, review-findings, fix-report, decision, tests, closing, test-rules FROM @main.vars
+IMPORT cleanup-findings, cleanup-fixes FROM @main.vars
 IMPORT change, reuse-review, simplification-review, efficiency-review, altitude-review, cleanups FROM @main.vars
 
 EXPORT TEAM feature-delivery:
     ABOUT  Takes a feature from functional design to tested code; also takes a lone code change or code review
-    MEMBER pm, typescript-implementer, code-reviewer
+    MEMBER pm, typescript-implementer, code-reviewer, cleaner
 
     WHEN asked to develop a feature:
         RUN develop-feature
@@ -42,6 +43,11 @@ EXPORT TEAM feature-delivery:
                 FORK ask the user how to proceed on the open findings of {{review-findings}} INTO decision
                 IF {{decision}} says stop:
                     DO end the flow, and report the rounds run and the open findings
+
+        STEP clean the code:
+            DELEGATE review this diff for style INTO cleanup-findings BY cleaner AS feature-diff
+            IF {{cleanup-findings}} lists any finding:
+                DELEGATE fix each finding of {{cleanup-findings}} INTO cleanup-fixes BY typescript-implementer
 
         STEP test the feature:
             DELEGATE test {{design}}: {{test-rules}} INTO tests BY typescript-implementer AS test-report

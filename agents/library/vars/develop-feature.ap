@@ -8,6 +8,8 @@ EXPORT SESSION VAR design AS functional-design
 EXPORT SESSION VAR build
 EXPORT SESSION VAR review-findings
 EXPORT SESSION VAR fix-report
+EXPORT SESSION VAR cleanup-findings
+EXPORT SESSION VAR cleanup-fixes
 EXPORT SESSION VAR decision AS escalation-decision
 EXPORT SESSION VAR tests AS test-report
 EXPORT SESSION VAR closing AS feature-report

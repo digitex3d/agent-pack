@@ -1,0 +1,10 @@
+# style-only — what a style review leaves alone: the code's logic, its design and anything it is not sure of
+
+EXPORT POLICY style-only:
+    ABOUT    what a style review leaves alone: the code's logic, its design and anything it is not sure of
+    APPLIES  agent:cleaner
+
+    NEVER   judge what the code does, its logic or its design
+    NEVER   propose to move, extract, merge or restructure code
+    NEVER   propose to rename an exported name
+    NEVER   report a line you are not sure breaks a rule

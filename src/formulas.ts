@@ -126,8 +126,8 @@ export interface Formulas {
       | 'notRegion' | 'unknownRegionField' | 'badContent' | 'badSlotsLine', Text>;
     /** What the document builder says of a source the lint should have rejected (src/apdoc/builder.ts). */
     document: { orphanElse: Text };
-    /** What the lint says of a source's layout (src/lint.ts): heads, indentation, free blocks. */
-    layout: Record<'varBeneath' | 'linesBeneath' | 'tabInMargin' | 'stepsBack' | 'neverClosed' | 'closesNothing' | 'readInFree', Text>;
+    /** What the lint says of a source's layout (src/lint.ts): heads, indentation, free blocks, the retired agent folders. */
+    layout: Record<'varBeneath' | 'linesBeneath' | 'tabInMargin' | 'stepsBack' | 'neverClosed' | 'closesNothing' | 'readInFree' | 'retiredAgentDir', Text>;
     /** What a number must be, as a message says it: `{key} must be {rule}`. */
     numbers: Record<'count' | 'positive' | 'nonNegative', Text>;
     config: Record<'object' | 'unknownKey' | 'mustBe' | 'chatBoss' | 'dashboardBands', Text>;
