@@ -122,9 +122,12 @@ export interface Formulas {
     dashboard: { weighFailed: Text };
     forceLevels: Record<'needsCost' | 'undeclaredCost' | 'noRuleCost', Text>;
     /** What a mistake in blocks.json itself is called (src/blockContracts.ts). */
-    blockSchema: Record<'at' | 'noReason' | 'noSet' | 'noBlock' | 'badCount' | 'unknownField' | 'badExtends', Text>;
+    blockSchema: Record<'at' | 'noReason' | 'noSet' | 'noBlock' | 'badCount' | 'unknownField' | 'badExtends' | 'noSlotsRegion'
+      | 'notRegion' | 'unknownRegionField' | 'badContent' | 'badSlotsLine', Text>;
     /** What the document builder says of a source the lint should have rejected (src/apdoc/builder.ts). */
     document: { orphanElse: Text };
+    /** What the lint says of a source's layout (src/lint.ts): heads, indentation, free blocks. */
+    layout: Record<'varBeneath' | 'linesBeneath' | 'tabInMargin' | 'stepsBack' | 'neverClosed' | 'closesNothing' | 'readInFree', Text>;
     /** What a number must be, as a message says it: `{key} must be {rule}`. */
     numbers: Record<'count' | 'positive' | 'nonNegative', Text>;
     config: Record<'object' | 'unknownKey' | 'mustBe' | 'chatBoss' | 'dashboardBands', Text>;

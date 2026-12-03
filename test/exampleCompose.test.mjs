@@ -18,11 +18,11 @@ mkdirSync(lib);
 
 const ROW = [
   'TEMPLATE file-change:', '    ABOUT  one changed file', '    SLOTS:', '        path: TEXT "the path"', '        what: TEXT "what changed"',
-  '    BODY:', '        {path} — {what}', '    EXAMPLE:', '        src/a.php — logo path read from the options', '',
+  '    BODY:', '        {path} — {what}', '    :BODY', '    EXAMPLE:', '        src/a.php — logo path read from the options', '    :EXAMPLE', '',
 ];
 const report = example => [
   'TEMPLATE change-report:', '    ABOUT  a change', '    SLOTS:', '        files: LIST <file-change> >=1 "one entry per file"',
-  '    BODY:', '        files:', '        {files}', '    EXAMPLE:', '        files:', `        ${example}`, '',
+  '    BODY:', '        files:', '        {files}', '    :BODY', '    EXAMPLE:', '        files:', `        ${example}`, '    :EXAMPLE', '',
 ];
 async function compile(name, templates) {
   const file = join(tmp, `${name}.ap`);

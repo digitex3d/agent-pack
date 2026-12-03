@@ -13,5 +13,7 @@ EXPORT TEMPLATE score-row:
     note:      TEXT MAX_WORDS 15 "binding evidence or cap reason"
   BODY:
     {criterion} | w={weight} | {score}/5 | {note}
+  :BODY
   EXAMPLE:
     problem-reality [G] | w=0.18 | 4/5 | cited recurring cost in real sessions
+  :EXAMPLE

@@ -65,7 +65,7 @@ export async function processImportsOf(body: string, ctx: BundleContext, path: s
  */
 export function readAndLint(path: string, ctx: BundleContext): string {
   const raw = ctx.sources.read(path);
-  ctx.lintErrors.push(...lintFile(path, raw, ctx.lintOptions));
+  ctx.lintErrors.push(...lintFile(path, raw));
   return raw;
 }
 

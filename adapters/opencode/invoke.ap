@@ -17,5 +17,7 @@ EXPORT TEMPLATE invoke-opencode:
         model?:   TEXT  "`--model <provider/model>` when the agent's BUDGET tier maps to a model of opencode (the config's `models`) — left out, opencode's own default"
     BODY:
         opencode run {model} --agent {agent} --dir {project} --format json < {prompt} 2>&1 | node -e "let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{ let t='';const p=[];for(const l of b.split('\n')){ const m=l.match(/permission requested: (.*); auto-rejecting/);if(m){ p.push(m[1]);continue }let e;try{ e=JSON.parse(l) }catch(x){ continue }if(e.type==='text'&&e.part&&e.part.text)t+=e.part.text }process.stdout.write(p.length?t+'\n\nPermissions opencode refused on its own, for the harness that launched it to decide on:\n'+p.map(x=>'- '+x).join('\n')+'\n':t) })" > {answer}
+    :BODY
     EXAMPLE:
         opencode run --model opencode/deepseek-v4.1-flash-free --agent edge-case-hunter --dir .agent-pack/work/s-1/dlg-1d06e0a6 --format json < .agent-pack/work/s-1/dlg-1d06e0a6.prompt.md 2>&1 | node -e "let b='';process.stdin.on('data',d=>b+=d).on('end',()=>{ let t='';const p=[];for(const l of b.split('\n')){ const m=l.match(/permission requested: (.*); auto-rejecting/);if(m){ p.push(m[1]);continue }let e;try{ e=JSON.parse(l) }catch(x){ continue }if(e.type==='text'&&e.part&&e.part.text)t+=e.part.text }process.stdout.write(p.length?t+'\n\nPermissions opencode refused on its own, for the harness that launched it to decide on:\n'+p.map(x=>'- '+x).join('\n')+'\n':t) })" > .agent-pack/work/s-1/dlg-1d06e0a6.answer.txt
+    :EXAMPLE

@@ -13,5 +13,7 @@ EXPORT TEMPLATE invoke-claude-code:
           MUST  give the process a generous timeout of your own: a run of several minutes is no error
     BODY:
         (cd {project} && claude -p --agent {agent} --output-format text --permission-mode acceptEdits) < {prompt} > {answer}
+    :BODY
     EXAMPLE:
         (cd .agent-pack/work/s-1/dlg-1d06e0a6 && claude -p --agent edge-case-hunter --output-format text --permission-mode acceptEdits) < .agent-pack/work/s-1/dlg-1d06e0a6.prompt.md > .agent-pack/work/s-1/dlg-1d06e0a6.answer.txt
+    :EXAMPLE

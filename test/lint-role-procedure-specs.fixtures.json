@@ -9797,14 +9797,7 @@
    "ABOUT r",
    "DO xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
   ],
-  "expected": [
-   [
-    3,
-    "line exceeds max length of 180 (203 chars)",
-    null,
-    "r.role.ap"
-   ]
-  ]
+  "expected": []
  },
  {
   "name": "role long line (lintFile)",
@@ -9815,14 +9808,7 @@
    "ABOUT r",
    "DO xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
   ],
-  "expected": [
-   [
-    3,
-    "line exceeds max length of 180 (203 chars)",
-    null,
-    "agents/library/roles/r.ap"
-   ]
-  ]
+  "expected": []
  },
  {
   "name": "role empty",
@@ -10473,7 +10459,14 @@
    "  gibberish nested",
    "  MANDATE nested"
   ],
-  "expected": []
+  "expected": [
+   [
+    4,
+    "`DO x` has indented lines beneath — end it with `:` to open a block, or remove their indentation",
+    null,
+    "agents/library/procedures/p.ap"
+   ]
+  ]
  },
  {
   "name": "procedure empty",

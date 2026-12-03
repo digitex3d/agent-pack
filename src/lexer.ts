@@ -27,6 +27,7 @@ import { ACTION_VERBS } from './actionVerbs.js';
 import { VAR_SCOPE_WORDS, isVarKeyword } from './vars.js';
 import { DELEGATION_VERBS, ASYNC_MARK } from './delegation.js';
 import { EXPORT_MODIFIER } from './blockTypes.js';
+import { FREE_ROLE, freeLineRoles, marginOf } from './regions.js';
 
 /**
  * `FOR <glob>, …` — the files a DIMENSION covers, from the project root. A
@@ -218,6 +219,8 @@ const KEYWORD_WITH_REST_RE = new RegExp(`^([ \\t]*)(${KW_GROUP})[ \\t]+(.+?)[ \\
 const KEYWORD_BARE_RE = /^([ \t]*)(IF|ELSE|PARALLEL|!?DISTILL!{0,2})[ \t]*$/;
 // `ELSE:` — the else head, its block colon carried in its rest as a bare lifecycle hook's is.
 const ELSE_HEAD_RE = /^([ \t]*)(ELSE)[ \t]*(?<colon>:)[ \t]*$/;
+/** What a free block's closer carries beside its content's fields (src/regions.ts). */
+const CLOSER_MARK = { closes: true } as const;
 
 // Lifecycle hook opener: `ON-X` or `ON-X:` (bare keyword, optional block colon).
 // The optional trailing colon is captured into the keyword's rest so a colon
@@ -271,12 +274,11 @@ export type Token =
   | (Position & { kind: 'procRef'; name: string; trailing: string; raw: string })
   // `@KEY items` above a block, `@KEY items:` opening one — a block decorator (src/decorators.ts).
   | (Position & { kind: 'decorator'; key: string; rest: string; opens: boolean; raw: string })
-  | (Position & { kind: 'unknown'; raw: string });
-
-function indentOf(line: string): number {
-  const match = line.match(/^[ \t]*/);
-  return match ? match[0].length : 0;
-}
+  | (Position & { kind: 'unknown'; raw: string })
+  // A line of a free block (`BODY:` … `:BODY`, src/regions.ts) — `head` its head's key, `closes` on the closer.
+  // Read by no one: its `indent` is its head's plus one whatever it is written at, so every
+  // pass that nests lines by indentation keeps it beneath its head; `raw` is the line as written.
+  | (Position & { kind: 'free'; raw: string; head: string; closes?: true });
 
 /** `PROCEDURE**` → its word and stars; any other keyword → null. */
 function procedureMark(keyword: string): { word: string; executor: number } | null {
@@ -292,16 +294,24 @@ function procedureMark(keyword: string): { word: string; executor: number } | nu
 export function lexRaw(source: string): Token[] {
   const out: Token[] = [];
   const lines = source.split(/\r?\n/);
+  const roles = freeLineRoles(lines);
   for (let index = 0; index < lines.length; index++) {
     const raw = lines[index];
     const line = index + 1;
+    const role = roles[index];
+
+    // A free block's content and closer are read by no one.
+    if (role.role === FREE_ROLE.content || role.role === FREE_ROLE.closer) {
+      out.push({ kind: 'free', line, col: marginOf(raw) + 1, indent: role.headIndent + 1, raw, head: role.key, ...(role.role === FREE_ROLE.closer ? CLOSER_MARK : {}) });
+      continue;
+    }
 
     if (raw.trim() === '') {
       out.push({ kind: 'blank', line, col: 1, indent: 0 });
       continue;
     }
 
-    const indent = indentOf(raw);
+    const indent = marginOf(raw);
     const col = indent + 1;
 
     // Lines starting with `#` are comments — ignored by the compiler and not

@@ -61,7 +61,7 @@ try {
       '            SHOULD  name one action',
       '            MUST    be written in English',
       '    BODY:',
-      '        DO {action}',
+      '        DO {action}', '    :BODY',
       '',
     ]);
     write(join(lib, 'templates', 'when-rule.ap'), [
@@ -72,7 +72,7 @@ try {
       '        trigger: TEXT  "the trigger"',
       '            SHOULD  name an observable event',
       '    BODY:',
-      '        WHEN {trigger}:',
+      '        WHEN {trigger}:', '    :BODY',
       '',
     ]);
     write(join(lib, 'templates', 'plain.ap'), [
@@ -82,7 +82,7 @@ try {
       '        x: TEXT  "x"',
       '            SHOULD  be short',
       '    BODY:',
-      '        DO {x}',
+      '        DO {x}', '    :BODY',
       '',
     ]);
     const rules = loadJudgeRules({ libraryRoot: lib, sharedLibraries: [], userRoot: '' });
@@ -105,7 +105,7 @@ try {
       const bad = join(root, `bad-${keyword}`);
       write(join(bad, 'templates', 'bad.ap'), [
         'EXPORT TEMPLATE bad-rule:', '    ABOUT  a bad rule', '    APPLIES   #judge', '    SLOTS:',
-        '        action: TEXT  "the action"', `            ${keyword}  be short`, '    BODY:', '        DO {action}', '',
+        '        action: TEXT  "the action"', `            ${keyword}  be short`, '    BODY:', '        DO {action}', '    :BODY', '',
       ]);
       assert.throws(() => loadJudgeRules({ libraryRoot: bad, sharedLibraries: [], userRoot: '' }),
         new RegExp(`bad-rule.*${word}.*MUST, SHOULD, NEVER, MUST-NOT or SHOULD-NOT`), `${keyword} on a #judge rule is a load error`);
@@ -122,10 +122,10 @@ try {
       '                NO   every detail is written in the line or is one of its inputs',
       '            MUST-NOT  name a file',
       '            SHOULD-NOT  name a colour',
-      '    BODY:', '        DO {action}',
+      '    BODY:', '        DO {action}', '    :BODY',
       '    EXAMPLE:',
       '        the total is rounded → must guess: rounding mode and decimals',
-      '        total is rounded half up to 2 decimals → nothing to guess',
+      '        total is rounded half up to 2 decimals → nothing to guess', '    :EXAMPLE',
       '',
     ]);
     const noGuess = loadJudgeRules({ libraryRoot: direct, sharedLibraries: [], userRoot: '' }).find(r => r.template.name === 'no-guess');
@@ -150,7 +150,7 @@ try {
     const orphan = join(root, 'orphan-lib');
     write(join(orphan, 'templates', 'orphan.ap'), [
       'EXPORT TEMPLATE orphan:', '    ABOUT  YES with no rule', '    APPLIES   #judge', '    SLOTS:',
-      '        action: TEXT  "the action"', '            YES  something', '            SHOULD  be short', '    BODY:', '        DO {action}', '',
+      '        action: TEXT  "the action"', '            YES  something', '            SHOULD  be short', '    BODY:', '        DO {action}', '    :BODY', '',
     ]);
     assert.throws(() => loadJudgeRules({ libraryRoot: orphan, sharedLibraries: [], userRoot: '' }), /YES\s+something.*no slot rule above it/, 'a YES with no rule above is an error');
     const noBody = join(root, 'no-body');
@@ -164,7 +164,7 @@ try {
     const twin = join(root, 'twin-lib');
     write(join(twin, 'templates', 'judge-do-line.ap'), [
       'EXPORT TEMPLATE judge-do-line:', '    ABOUT  a project rule named like the builtin one', '    APPLIES   #judge', '    SLOTS:',
-      '        action: TEXT  "the action"', '            SHOULD  name a project file', '    BODY:', '        DO {action}', '',
+      '        action: TEXT  "the action"', '            SHOULD  name a project file', '    BODY:', '        DO {action}', '    :BODY', '',
     ]);
     const twins = loadJudgeRules({ libraryRoot: twin, sharedLibraries: [], userRoot: '' }).filter(r => r.template.name === 'judge-do-line');
     assert.equal(twins.length, 2, 'both the project and the builtin judge-do-line are loaded');
@@ -175,7 +175,7 @@ try {
     const bodyRule = (dir, body, tags = '#judge') => {
       write(join(dir, 'templates', 'body-rule.ap'), [
         'EXPORT TEMPLATE body-rule:', '    ABOUT  a rule on some lines', `    APPLIES   ${tags}`, '    SLOTS:',
-        '        x: TEXT  "the line"', '            SHOULD  be short', '    BODY:', `        ${body}`, '',
+        '        x: TEXT  "the line"', '            SHOULD  be short', '    BODY:', `        ${body}`, '    :BODY', '',
       ]);
       return () => loadJudgeRules({ libraryRoot: dir, sharedLibraries: [], userRoot: '' }).find(r => r.template.name === 'body-rule');
     };
@@ -202,7 +202,7 @@ try {
       write(join(dir, 'templates', 'enum-rule.ap'), [
         'EXPORT TEMPLATE enum-rule:', '    ABOUT  a rule on lines of several keywords', '    APPLIES   #judge', '    SLOTS:',
         `        keyword: ENUM[${values}]  "the keyword of the line"`, ...keywordRules,
-        '        x: TEXT  "the line\'s text"', '            SHOULD  be short', '    BODY:', '        {keyword} {x}', '',
+        '        x: TEXT  "the line\'s text"', '            SHOULD  be short', '    BODY:', '        {keyword} {x}', '    :BODY', '',
       ]);
       return () => loadJudgeRules({ libraryRoot: dir, sharedLibraries: [], userRoot: '' }).find(r => r.template.name === 'enum-rule');
     };
@@ -303,7 +303,7 @@ try {
     '            SHOULD  name one action',
     '            SHOULD  be written in English',
     '    BODY:',
-    '        DO {action}',
+    '        DO {action}', '    :BODY',
     '',
   ]);
   const sharedFile = write(join(proj, 'library', 'procedures', 'shared.ap'), [
@@ -613,7 +613,7 @@ try {
   {
     const strictRule = write(join(proj, 'library', 'templates', 'english.ap'), [
       'EXPORT TEMPLATE english:', '    ABOUT  test rule', '    APPLIES   #judge', '    SLOTS:',
-      '        action: TEXT  "the action"', '            MUST  be written in English', '    BODY:', '        DO {action}', '',
+      '        action: TEXT  "the action"', '            MUST  be written in English', '    BODY:', '        DO {action}', '    :BODY', '',
     ]);
     const saved = globalThis.__judgeAsk;
     globalThis.__judgeAsk = async (state, checks, model) => ({
@@ -636,8 +636,8 @@ try {
     const neverRule = write(join(proj, 'library', 'templates', 'no-file.ap'), [
       'EXPORT TEMPLATE no-file:', '    ABOUT  test rule', '    APPLIES   #judge', '    SLOTS:',
       '        action: TEXT  "an action of the agent"', '            NEVER  name a file in a foreign language',
-      '                YES  the line is not in English', '    BODY:', '        DO {action}',
-      '    EXAMPLE:', '        read the task → fine', '',
+      '                YES  the line is not in English', '    BODY:', '        DO {action}', '    :BODY',
+      '    EXAMPLE:', '        read the task → fine', '    :EXAMPLE', '',
     ]);
     const saved = globalThis.__judgeAsk;
     const states = [];
@@ -947,11 +947,11 @@ try {
     // A test-only rule on the MUST lines the agent keeps itself — a dimension's rules among them.
     write(join(dproj, 'library', 'templates', 'dim-rule.ap'), [
       'EXPORT TEMPLATE dim-rule:', '    ABOUT  test rule on MUST lines', '    APPLIES   #judge, #agent', '    SLOTS:',
-      '        rule: TEXT  "a rule the agent keeps"', '            SHOULD  name one thing to do', '    BODY:', '        MUST {rule}', '',
+      '        rule: TEXT  "a rule the agent keeps"', '            SHOULD  name one thing to do', '    BODY:', '        MUST {rule}', '    :BODY', '',
     ]);
     write(join(dproj, 'library', 'templates', 'pseudo-steps.ap'), [
       'EXPORT TEMPLATE pseudo-steps:', '    ABOUT  the steps of one function', '    SLOTS:',
-      '        name: TEXT "the function"', '        steps: TEXT "what it does, step by step"', '    BODY:', '        {name}: {steps}', '',
+      '        name: TEXT "the function"', '        steps: TEXT "what it does, step by step"', '    BODY:', '        {name}: {steps}', '    :BODY', '',
     ]);
     write(join(dproj, 'library', 'stores', 'steps-store.ap'), [
       'IMPORT pseudo-steps FROM @main.templates', '', 'EXPORT STORE steps-store:', '    ABOUT  the steps of each function', '    AS     pseudo-steps', '',
@@ -1037,7 +1037,7 @@ try {
     write(join(eproj, 'library', 'templates', 'one-thing.ap'), [
       'EXPORT TEMPLATE one-thing:', '    ABOUT  test rule on DO and ALWAYS lines', '    APPLIES   #judge, #agent', '    SLOTS:',
       '        keyword: ENUM[DO, ALWAYS]  "the keyword of the line"',
-      '        rule: TEXT  "what the agent does"', '            SHOULD  name one thing', '    BODY:', '        {keyword} {rule}', '',
+      '        rule: TEXT  "what the agent does"', '            SHOULD  name one thing', '    BODY:', '        {keyword} {rule}', '    :BODY', '',
     ]);
     const agent = write(join(eproj, 'agents', 'standalone', 'worker.ap'), [
       'EXPORT AGENT worker AS worker-role:', '    ABOUT    worker', '    MANDATE  do the work',   // 1-3

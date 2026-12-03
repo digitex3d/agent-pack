@@ -96,7 +96,7 @@ try {
   // --- lint: a step and its branches take force lines; a rule line is no action ---
   assert.deepEqual(lintFile(flowsFile, `${flowsBody.join('\n')}\n`), [], 'a team file lints clean');
   const flowFile = join(tmp, 'flows', 'ship.ap');
-  const lintShip = (...lines) => lintFlow(flowFile, ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship', ...lines, ''].join('\n'));
+  const lintShip = (...lines) => lintFlow(flowFile, ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship:', ...lines, ''].join('\n'));
   assert.deepEqual(lintShip(...FLOW.slice(1)), [], 'a flow file lints clean');
   assert.deepEqual(lintShip('    STEP s:', '        NEVER  guess', '        IF a:', '            MUST  check').map(e => [e.line, e.message]),
     [[6, 'STEP block requires at least one of: DO, DELEGATE, COMPUTE, FORK, WAIT, MARK, EACH, RUN']], 'force lines alone are no action');

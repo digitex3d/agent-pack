@@ -23,7 +23,7 @@ const compile = (lines, vars = {}) => {
   writeFileSync(file, [
     'EXPORT AGENT a AS a-role:', '    ABOUT    an agent', '    MANDATE  do the work', ...lines, '',
     'ROLE a-role:', '    ABOUT   a worker', '    ALWAYS  do the work', '',
-    'TEMPLATE report:', '    ABOUT  a report', '    SLOTS:', '        verdict: TEXT "the verdict"', '    BODY:', '        {verdict}', '',
+    'TEMPLATE report:', '    ABOUT  a report', '    SLOTS:', '        verdict: TEXT "the verdict"', '    BODY:', '        {verdict}', '    :BODY', '',
   ].join('\n'));
   return bundleAgentObject({ agentName: 'a', agentFile: file, agentDir: tmp, libraryRoot: lib, libraryRoots: [lib], bundleConfig: { runtime: false }, vars });
 };
@@ -47,7 +47,7 @@ try {
   assert.ok(flow.some(e => e.line === 2 && /unknown keyword `STPE` — did you mean `STEP`\?/.test(e.message)), JSON.stringify(flow));
   assert.ok(flow.some(e => e.line === 6 && /CONTEXT was removed — the form of a DELEGATE says the context/.test(e.message)), JSON.stringify(flow));
   assert.ok(flow.some(e => e.line === 7 && /BUDGET: unknown value `cheep`/.test(e.message)), JSON.stringify(flow));
-  assert.deepEqual(checkVocabulary('t.ap', ['TEMPLATE t:', '    ABOUT  t', '    BODY:', '        NOTES: {x}', '        TODO'].join('\n')), [], "a template's text is the author's, never keywords");
+  assert.deepEqual(checkVocabulary('t.ap', ['TEMPLATE t:', '    ABOUT  t', '    BODY:', '        NOTES: {x}', '        TODO', '    :BODY'].join('\n')), [], "a template's text is the author's, never keywords");
 
   // --- variables ---
   await assert.rejects(compile(['    ALWAYS  write in {{lang}}']), /a\.ap:4 {2}unknown variable `\{\{lang\}\}`/);

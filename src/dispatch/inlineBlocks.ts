@@ -19,6 +19,7 @@
  */
 
 import { lex, opensBlock } from '../lexer.js';
+import { collapseBlankRuns, dedentWidth, freeContentMargins, marginOf } from '../regions.js';
 import { EXPORT_MODIFIER } from '../blockTypes.js';
 import { computeHead, splitExecutorMark } from '../executor.js';
 import { STRATEGIES, type DefinitionStrategy, type Definition } from '../definition.js';
@@ -118,19 +119,23 @@ function findBlockEndLine(rawBody: string, startLine: number, totalLines: number
   return totalLines + 1;
 }
 
-/** Dedent every line in `lines` by the smallest common leading-whitespace prefix. */
+/**
+ * Dedent every line in `lines` by the smallest common leading-whitespace prefix
+ * — a free block's content aside: it counts for no margin, and gives up no more
+ * than its own (src/regions.ts).
+ */
 function dedent(lines: string[]): string {
+  const freeMargins = freeContentMargins(lines);
   let minIndent = Infinity;
-  for (const line of lines) {
-    if (line.trim() === '') continue;
-    const match = line.match(/^[ \t]*/);
-    if (match && match[0].length < minIndent) minIndent = match[0].length;
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === '' || freeMargins.has(index)) continue;
+    minIndent = Math.min(minIndent, marginOf(line));
   }
   if (minIndent === Infinity || minIndent === 0) {
     return lines.join('\n').trimEnd();
   }
   return lines
-    .map(line => (line.length >= minIndent ? line.slice(minIndent) : line))
+    .map((line, index) => line.slice(dedentWidth(minIndent, index, freeMargins)))
     .join('\n')
     .trimEnd();
 }
@@ -234,5 +239,5 @@ export function extractInlineDefinitions(
   for (let lineNumber = 1; lineNumber <= totalLines; lineNumber++) {
     if (!linesToRemove.has(lineNumber)) remaining.push(lines[lineNumber - 1]);
   }
-  return remaining.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  return collapseBlankRuns(remaining.join('\n')).trimEnd();
 }

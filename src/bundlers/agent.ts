@@ -19,7 +19,6 @@ export async function buildAgentBundle(
 ): Promise<AgentBundle | SkillBundle> {
   const { body, metadata, structure, skill, agentFile } = await bundleAgentObjectFromConfig(name, config, {
     bundleConfig: config.bundle,
-    lintConfig: config.lint,
     adapter: opts.adapter,
     judge: opts.judge,
     // The implicit `name`; the constants the agent imports come on top.

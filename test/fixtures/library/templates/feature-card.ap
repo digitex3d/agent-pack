@@ -15,3 +15,4 @@ EXPORT TEMPLATE feature-card:
     acceptance: {criteria}
     priority: {priority}
     goal: {goal}
+  :BODY

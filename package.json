@@ -58,6 +58,7 @@
     "version": "node scripts/sync-version.mjs && git add CITATION.cff",
     "build": "rm -rf dist && tsc && mkdir -p dist/src/config && cp src/config/*.json dist/src/config/ && node scripts/copy-recipes.mjs && node scripts/write-keywords.mjs && npm run build:apx",
     "test": "npm run build && node test/test.mjs",
+    "migrate:free-blocks": "node scripts/migrate-free-blocks.mjs",
     "prepare": "npm run build",
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",

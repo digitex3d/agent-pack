@@ -67,7 +67,7 @@ function flowScriptFiles(structure: ApDocument, adapter: AdapterPlugin | undefin
 export async function unitDocument(name: string, config: Config, ctx: AdapterCtx, buildOpts: BuildAgentOptions = {}): Promise<{ structure: ApDocument; document: string; files: EmittedFile[] }> {
   const { adapter } = buildOpts;
   const { structure } = await bundleAgentObjectFromConfig(name, config, {
-    bundleConfig: config.bundle, lintConfig: config.lint, adapter, judge: buildOpts.judge, vars: { name },
+    bundleConfig: config.bundle, adapter, judge: buildOpts.judge, vars: { name },
   });
   if (!structure) throw new Error(`${name}: no document was compiled`);
   const document = structure.asJson();

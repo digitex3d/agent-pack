@@ -17,5 +17,7 @@ EXPORT TEMPLATE invoke-acp:
         model?:   TEXT  "`--model <model>` when the agent's BUDGET tier maps to a model of the server (the config's `models`) — left out, the agent's own default"
     BODY:
         node {client} --server {server} --agent {agent} --project {project} --prompt {prompt} --answer {answer} {model}
+    :BODY
     EXAMPLE:
         node /usr/lib/node_modules/agent-pack/dist/adapters/acp/client.js --server junie --agent hunter --project .agent-pack/work/s-1/dlg-1d06e0a6 --prompt .agent-pack/work/s-1/dlg-1d06e0a6.prompt.md --answer .agent-pack/work/s-1/dlg-1d06e0a6.answer.txt
+    :EXAMPLE

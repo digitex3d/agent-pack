@@ -98,7 +98,7 @@ try {
     role: lines => [lintFile(join(lib, 'roles', 'r.ap'), ['EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked:', ...lines, ''].join('\n')), 4, 8],
     'agent WHEN': lines => [lintFile(join(tmp, 'a.ap'), ['EXPORT AGENT a AS a-role:', '    ABOUT    an agent', '    MANDATE  do the work', '    WHEN asked:', ...lines, ''].join('\n')), 5, 8],
     'skill WHEN': lines => [lintFile(join(tmp, 's.ap'), ['EXPORT SKILL s:', '    ABOUT    a skill', '    APPLIES  #s', '    MANDATE  do the work', '    WHEN asked:', ...lines, ''].join('\n')), 6, 8],
-    'flow STEP': lines => [lintFile(join(tmp, 'flows', 'ship.ap'), ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship', '    STEP s:', ...lines, ''].join('\n')), 7, 8],
+    'flow STEP': lines => [lintFile(join(tmp, 'flows', 'ship.ap'), ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship:', '    STEP s:', ...lines, ''].join('\n')), 7, 8],
   };
   for (const [kind, lint] of Object.entries(kinds)) {
     const indent = lint([])[2];

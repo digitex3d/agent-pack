@@ -10,6 +10,7 @@ import { extractPrimitives, stripPrimitives, unwrapExportFile, liftRoleIdentity,
 import { parseBlocks } from '../parseBlocks.js';
 import { deslugifyRole } from '../services/role.js';
 import { unitNameFromPath } from '../ingest.js';
+import { collapseBlankRuns } from '../regions.js';
 
 const EXTENDS_RE = /^EXTENDS\s+(.+)$/m;
 const ABOUT_RE = /^ABOUT\s+(.+)$/m;
@@ -40,13 +41,12 @@ function extractExtends(body: string): string | null {
 }
 
 function stripMetadata(body: string): string {
-  return stripPrimitives(body, 'APPLIES')
+  const stripped = stripPrimitives(body, 'APPLIES')
     .replace(H1_RE, '')
     .replace(ABOUT_RE, '')
     .replace(EXTENDS_RE, '')
-    .replace(/^\n+/, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trimEnd();
+    .replace(/^\n+/, '');
+  return collapseBlankRuns(stripped).trimEnd();
 }
 
 /**
@@ -72,7 +72,7 @@ function resolveRoleFile(
   seen.add(absPath);
 
   const raw = ctx.sources.read(absPath);
-  ctx.lintErrors.push(...lintFile(absPath, raw, ctx.lintOptions));
+  ctx.lintErrors.push(...lintFile(absPath, raw));
   // TRANSITIONAL: route the column-0 metadata regexes through the shared EXPORT
   // seam (services/text.ts). unwrapExportFile lifts an `EXPORT ROLE <name>:`
   // block's children back to indent 0 so ABOUT/APPLIES/EXTENDS/H1 land where the
@@ -123,7 +123,7 @@ function mergeParent(
  * first, the parent's tags returned for the entry.
  */
 export function extendInlineRole(body: string, sourcePath: string, ctx: BundleContext): { body: string; tags: string[] } {
-  const merged = mergeParent(extractExtends(body), body.replace(EXTENDS_RE, '').replace(/\n{3,}/g, '\n\n').trimEnd(), sourcePath, ctx, new Set());
+  const merged = mergeParent(extractExtends(body), collapseBlankRuns(body.replace(EXTENDS_RE, '')).trimEnd(), sourcePath, ctx, new Set());
   return { body: merged.rules, tags: merged.tags };
 }
 

@@ -7,6 +7,7 @@ import { parseBlocks } from './parseBlocks.js';
 import { AGENT_METADATA_KEYWORDS } from './primitives.js';
 import { buildNamespace } from './namespace.js';
 import { parseApplies } from './services/tags.js';
+import { collapseBlankRuns, firstLineOutsideFree } from './regions.js';
 
 export type IngestKind =
   | 'policy'
@@ -262,7 +263,11 @@ const UNIT_METADATA_KEYWORDS = AGENT_METADATA_KEYWORDS.filter(keyword => keyword
  */
 export function liftUnitMetadata(source: string): { about: string | null; tags: string[]; scopes: string[]; body: string } {
   const { metadata, stripped } = partitionMetadata(source, UNIT_METADATA_KEYWORDS);
-  const body = stripped.replace(H1_RE, '').replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n').trimEnd();
+  // A free block's lines are content: no H1 is taken from them, no run of blank lines cut.
+  const lines = stripped.split('\n');
+  const h1 = firstLineOutsideFree(lines, H1_RE);
+  if (h1 !== -1) lines[h1] = '';
+  const body = collapseBlankRuns(lines.join('\n').replace(/^\n+/, '')).trimEnd();
   const about = metadata.get('ABOUT')?.[0] ?? null;
   const { tags, scopes } = parseApplies(metadata.get('APPLIES') ?? []);
   return { about, tags, scopes, body };

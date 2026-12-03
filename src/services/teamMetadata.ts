@@ -7,6 +7,7 @@ import { exportedBlockBodies, nonExportedSource, nonExportedLines, extractPrimit
 import { parseApplies } from './tags.js';
 import { SourceRegistry, type SourceSpan } from '../sources.js';
 import { AGENT_KEYS, TEAM_KEY } from '../blockTypes.js';
+import { collapseBlankRuns, dedentWidth, freeContentMargins, marginOf } from '../regions.js';
 export { TEAM_KEY };
 import { apFilesUnder } from './fs.js';
 import type { Block } from '../parseBlocks.js';
@@ -113,8 +114,10 @@ export function blockUnit(lines: string[], block: Block, head: ReadonlySet<strin
   const end = blockEnd(block, lines.length);
   const out = lines.slice();
   out[block.startLine - 1] = '';
+  // A free block's content gives up no more than its own margin (src/regions.ts).
+  const freeMargins = freeContentMargins(lines);
   for (let index = block.startLine; index < end; index++) {
-    out[index] = out[index].slice(Math.min(childIndent, out[index].length - out[index].trimStart().length));
+    out[index] = out[index].slice(Math.min(marginOf(out[index]), dedentWidth(childIndent, index, freeMargins)));
   }
   for (const child of block.children) {
     if (child.type === 'line' && head.has(child.keyword)) out[child.line - 1] = '';
@@ -298,10 +301,9 @@ export function readAgentFile(path: string, sources: SourceRegistry = new Source
     .filter(block => block !== agent && block !== role)
     .map(asInlineDeclaration);
 
-  const unitSource = `${[nonExportedSource(source), role ? asInlineRole(role) : '', ...own, asAgentBody(agent)]
+  const unitSource = `${collapseBlankRuns([nonExportedSource(source), role ? asInlineRole(role) : '', ...own, asAgentBody(agent)]
     .filter(Boolean)
-    .join('\n\n')
-    .replace(/\n{3,}/g, '\n\n')
+    .join('\n\n'))
     .trim()}\n`;
 
   const lines = source.split(/\r?\n/);

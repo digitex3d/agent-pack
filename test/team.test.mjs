@@ -32,7 +32,7 @@ mkdirSync(join(lib, 'templates'), { recursive: true });
 mkdirSync(team, { recursive: true });
 const write = (file, lines) => { writeFileSync(file, `${lines.join('\n')}\n`); return file; };
 
-write(join(lib, 'templates', 'report.ap'), ['EXPORT TEMPLATE report:', '    ABOUT  a report', '    SLOTS:', '        text: TEXT  "the text"', '    BODY:', '        {text}']);
+write(join(lib, 'templates', 'report.ap'), ['EXPORT TEMPLATE report:', '    ABOUT  a report', '    SLOTS:', '        text: TEXT  "the text"', '    BODY:', '        {text}', '    :BODY']);
 const member = (name, about = 'a member') => write(join(team, `${name}.ap`), [
   `EXPORT AGENT ${name} AS ${name}-role:`, `    ABOUT    ${about}`, '    MANDATE  do the work', '',
   `ROLE ${name}-role:`, '    ABOUT   a worker', '    ALWAYS  do the work',

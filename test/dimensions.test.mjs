@@ -55,7 +55,7 @@ try {
   const agentSource = (lines, extra = [], body = [], named = true) => [
       'EXPORT AGENT a AS a-role:', '    ABOUT    an agent', '    MANDATE  do the work', ...body, ...(named ? withLines(lines, body) : []), '',
       'ROLE a-role:', '    ABOUT   a worker', '    ALWAYS  do the work', '',
-      'TEMPLATE steps:', '    ABOUT  the steps of a function', '    SLOTS:', '        name: TEXT "the function"', '        steps: TEXT "its steps"', '    BODY:', '        {name}: {steps}', '',
+      'TEMPLATE steps:', '    ABOUT  the steps of a function', '    SLOTS:', '        name: TEXT "the function"', '        steps: TEXT "its steps"', '    BODY:', '        {name}: {steps}', '    :BODY', '',
       'TEMPLATE prose:', '    ABOUT  a prose template', '    DO  write something', '',
       'STORE steps-table:', '    ABOUT  the steps of each function', '    AS     steps', '',
       ...extra, ...lines, '',
@@ -243,7 +243,7 @@ try {
   write(join(proj, 'agent-pack.config.mjs'), ['export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],", '};']);
   write(join(proj, 'library', 'templates', 'pseudo-steps.ap'), [
     'EXPORT TEMPLATE pseudo-steps:', '    ABOUT  the steps of one function', '    SLOTS:',
-    '        name: TEXT "the function"', '        steps: TEXT "what it does, step by step"', '    BODY:', '        {name}: {steps}',
+    '        name: TEXT "the function"', '        steps: TEXT "what it does, step by step"', '    BODY:', '        {name}: {steps}', '    :BODY',
   ]);
   const storeFile = write(join(proj, 'library', 'stores', 'steps-table.ap'), [
     'IMPORT pseudo-steps FROM @main.templates', '',

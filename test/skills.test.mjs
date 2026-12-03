@@ -148,7 +148,7 @@ try {
 
   // --- @WITH is a decorator: the block below it, or the lines nested under `@WITH …:`, are under the skills and policies it names ---
   {
-    write(join(tmp, 'library', 'templates', 'report.ap'), ['EXPORT TEMPLATE report:', '    ABOUT  a report', '    SLOTS:', '        summary: TEXT "what it says"', '    BODY:', '        {summary}']);
+    write(join(tmp, 'library', 'templates', 'report.ap'), ['EXPORT TEMPLATE report:', '    ABOUT  a report', '    SLOTS:', '        summary: TEXT "what it says"', '    BODY:', '        {summary}', '    :BODY']);
     write(join(tmp, 'library', 'procedures', 'design-page.ap'), [
       'IMPORT frontend-design:frontend-design FROM @harness.skills', '',
       'EXPORT PROCEDURE design-page:',

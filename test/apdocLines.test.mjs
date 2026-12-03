@@ -100,7 +100,7 @@ const outFile = write(join(lib, 'templates', 'out.ap'), [
   '    SLOTS:',
   '        count: NUMBER >=0  "how many"',
   '    BODY:',
-  '        {count}',
+  '        {count}', '    :BODY',
   '',
 ]);
 const flowsFile = write(join(team, 'crew.ap'), teamSource('crew', ['builder'], [

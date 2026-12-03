@@ -199,7 +199,7 @@ try {
   // --- COMPUTE <name>: a procedure a program carries out, in three required sections ---
   {
     write(join(lib, 'templates', 'dose-result.ap'), [
-      'EXPORT TEMPLATE dose-result:', '    ABOUT  a dose', '    SLOTS:', '        mg:  NUMBER  "mg"', '        ml:  NUMBER  "ml"', '    BODY:', '        {mg} mg, {ml} ml',
+      'EXPORT TEMPLATE dose-result:', '    ABOUT  a dose', '    SLOTS:', '        mg:  NUMBER  "mg"', '        ml:  NUMBER  "ml"', '    BODY:', '        {mg} mg, {ml} ml', '    :BODY',
     ]);
     const DOSE = [
       'IMPORT dose-result FROM @main.templates', 'IMPORT weight_kg, mg_per_kg, mg_per_ml FROM @main.vars',
@@ -338,12 +338,12 @@ try {
     write(join(proj, 'agent-pack.config.mjs'), ['export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],",
       "  judge: { adapter: { type: 'judge', name: 'fake', ask: (...a) => globalThis.__executedAsk(...a) } },", '};']);
     const rule = (name, tag, force = 'NEVER', layout = '{line}') => write(join(proj, 'library', 'templates', `${name}.ap`), [
-      `EXPORT TEMPLATE ${name}:`, '  ABOUT  test rule', `  APPLIES   #judge, ${tag}`, '  SLOTS:', '    line: TEXT  "a line"', `      ${force}  name a planet`, '  BODY:', `    ${layout}`,
+      `EXPORT TEMPLATE ${name}:`, '  ABOUT  test rule', `  APPLIES   #judge, ${tag}`, '  SLOTS:', '    line: TEXT  "a line"', `      ${force}  name a planet`, '  BODY:', `    ${layout}`, '  :BODY',
     ]);
     rule('t-executed', '#executed');
     rule('t-program', '#program');
     rule('t-agent', '#agent', 'SHOULD-NOT', 'DO {line}');
-    write(join(proj, 'library', 'templates', 'r.ap'), ['EXPORT TEMPLATE r:', '  ABOUT  r', '  SLOTS:', '    v:  NUMBER  "v"', '  BODY:', '    {v}']);
+    write(join(proj, 'library', 'templates', 'r.ap'), ['EXPORT TEMPLATE r:', '  ABOUT  r', '  SLOTS:', '    v:  NUMBER  "v"', '  BODY:', '    {v}', '  :BODY']);
     setVars(['VAR a', 'VAR b', 'VAR c'], join(proj, 'library'));
     write(join(proj, 'agents', 'standalone', 'clerk.ap'), [
       'IMPORT r FROM @main.templates', '',

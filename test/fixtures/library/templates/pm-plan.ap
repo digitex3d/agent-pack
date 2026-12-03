@@ -26,6 +26,7 @@ EXPORT TEMPLATE pm-plan:
     critical-path: {critical-path}
     notes: {notes}
     status: {status}
+  :BODY
   EXAMPLE:
     request: add OAuth login to the web app
 
@@ -43,3 +44,4 @@ EXPORT TEMPLATE pm-plan:
     critical-path: task-1 → task-2 → task-4
     notes: replan if the OAuth provider rejects the redirect URLs
     status: plan-emitted
+  :EXAMPLE

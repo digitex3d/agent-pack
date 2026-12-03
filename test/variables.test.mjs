@@ -42,7 +42,7 @@ const TAIL = [
   'PROCEDURE plain:', '    ABOUT  no result shape', '    DO something', '',
 ];
 write(join(lib, 'templates', 'verdict.ap'), ['EXPORT TEMPLATE verdict:', '    ABOUT  a verdict', '    SLOTS:', '        decision: ENUM[accept, reject]  "the decision"',
-  '        reason: TEXT  "why"', '    BODY:', '        {decision}: {reason}', '']);
+  '        reason: TEXT  "why"', '    BODY:', '        {decision}: {reason}', '    :BODY', '']);
 /** Compile agent `name` from its body lines (indented under its EXPORT AGENT block). */
 const compile = (lines, { vars = {}, name = 'a', extra = [], libraries } = {}) => {
   const file = write(join(tmp, `${name}.ap`), [
@@ -128,7 +128,7 @@ try {
     // an agent's file exports no variable: it would be no one's
     await fails(['    DO  read it'], /a\.ap:\d+ {2}`EXPORT VAR k = v`: a library module exports variables/, { extra: ['EXPORT VAR k = v', ''] });
     // indented, `EXPORT VAR` is a template's literal text, kept
-    const kept = await compile(['    VAR line-text', '    DO  show {{line-text AS ap-line}}'], { extra: ['TEMPLATE ap-line:', '    ABOUT  a line', '    SLOTS:', '        n: TEXT "n"', '    EXAMPLE:', '        EXPORT SESSION VAR plan AS x', ''] });
+    const kept = await compile(['    VAR line-text', '    DO  show {{line-text AS ap-line}}'], { extra: ['TEMPLATE ap-line:', '    ABOUT  a line', '    SLOTS:', '        n: TEXT "n"', '    EXAMPLE:', '        EXPORT SESSION VAR plan AS x', '    :EXAMPLE', ''] });
     assert.ok(kept.body.includes('EXPORT SESSION VAR plan AS x'), kept.body);
     await fails(['    VAR tpl-1234abcd'], /a\.ap:4 {2}`tpl-1234abcd` has the shape of a block id/);
     await fails(['    VAR board'], /a\.ap:5 {2}`board` is already a constant/, { extra: imp });
@@ -224,10 +224,10 @@ try {
   // --- 7. reads: no field access yet, none in a template's text, comments aside, none from a shared library ---
   {
     await fails(['    VAR x AS verdict', '    DO  read {{x.reason}}'], /a\.ap:5 {2}`\{\{x\.reason\}\}`: reading a field of a variable is not supported yet/);
-    const body = checkVocabulary('t.ap', ['TEMPLATE t:', '    ABOUT  t', '    SLOTS:', '        a: TEXT "a"', '    BODY:', '        {a} for {{who}}', '    EXAMPLE:', '        x for {{who}}'].join('\n'));
+    const body = checkVocabulary('t.ap', ['TEMPLATE t:', '    ABOUT  t', '    SLOTS:', '        a: TEXT "a"', '    BODY:', '        {a} for {{who}}', '    :BODY', '    EXAMPLE:', '        x for {{who}}', '    :EXAMPLE'].join('\n'));
     assert.deepEqual(body.map(e => [e.line, e.message]), [
       [6, "a template's BODY is literal text — no `{{…}}` is read there"],
-      [8, "a template's EXAMPLE is literal text — no `{{…}}` is read there"],
+      [9, "a template's EXAMPLE is literal text — no `{{…}}` is read there"],
     ]);
     await compiles(['    DO  work'], { extra: ['# the {{undeclared}} in a comment is never read', ''] });
     write(join(shared, 'procedures', 'reader.ap'), ['EXPORT PROCEDURE reader:', '    ABOUT  reads ambient state', '    DO  use {{seen}}', '']);
@@ -259,7 +259,7 @@ try {
     await fails(['    VAR found', '    DO  compare {{found AS missing}}'], /a\.ap:5 {2}`\{\{found AS missing\}\}`: unknown template `missing` — define it, or IMPORT it/);
     await fails(['    VAR found', '    DO  compare {{found AS! note}}'], /a\.ap:5 {2}`\{\{found AS! note\}\}`: the AS of a read is a shape and takes no force level/);
     await fails(['    DO  compare {{nothing AS note}}'], /unknown variable `\{\{nothing AS note\}\}`/);
-    const inBody = checkVocabulary('t.ap', ['TEMPLATE t:', '    ABOUT  t', '    SLOTS:', '        a: TEXT "a"', '    BODY:', '        {a} for {{who AS note}}'].join('\n'));
+    const inBody = checkVocabulary('t.ap', ['TEMPLATE t:', '    ABOUT  t', '    SLOTS:', '        a: TEXT "a"', '    BODY:', '        {a} for {{who AS note}}', '    :BODY'].join('\n'));
     assert.deepEqual(inBody.map(e => e.line), [6], 'never in a template\'s text');
     write(join(shared, 'procedures', 'reader.ap'), ['EXPORT PROCEDURE reader:', '    ABOUT  reads ambient state', '    DO  use {{seen AS note}}', '']);
     await fails(['    VAR seen', '    WHEN asked:', '        RUN  reader'], /reader\.ap:3 {2}`\{\{seen AS note\}\}`: a block of a shared library reads no variable/,

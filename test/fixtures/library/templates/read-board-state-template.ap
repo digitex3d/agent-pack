@@ -13,3 +13,4 @@ EXPORT TEMPLATE read-board-state-template:
     board={board-id} swimlane={swimlane-id}
     columns: {columns}
     existing-cards: {cards}
+  :BODY

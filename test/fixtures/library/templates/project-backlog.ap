@@ -12,7 +12,9 @@ EXPORT TEMPLATE project-backlog:
   BODY:
     improvement backlog:
     {items}
+  :BODY
   EXAMPLE:
     improvement backlog:
     [high] parser/structure: centralise scattered parse helpers into one module
     [medium] objective/functionality: write the missing README quickstart
+  :EXAMPLE

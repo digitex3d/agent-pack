@@ -47,7 +47,7 @@ try {
       '',
       'ABOUT  shape of a bug report',
       '',
-      'TEMPLATE bug-report',
+      'TEMPLATE bug-report:',
       '  summary: <summary>',
       '  repro: <steps>',
     ].join('\n'), 'utf-8');
@@ -59,7 +59,7 @@ try {
     assert.equal(r.namespace, 'library.templates', 'namespace derived from directory path relative to library root');
     assert.ok(!r.body.includes('# bug-report'), 'H1 stripped');
     assert.ok(!r.body.match(/^ABOUT/m), 'ABOUT stripped');
-    assert.ok(r.body.match(/^TEMPLATE bug-report$/m), 'TEMPLATE keyword line preserved in body');
+    assert.ok(r.body.match(/^TEMPLATE bug-report:$/m), 'TEMPLATE keyword line preserved in body');
     assert.ok(r.body.includes('summary: <summary>'), 'body content preserved');
     assert.ok(r.body.includes('repro: <steps>'));
   }

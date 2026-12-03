@@ -10,16 +10,16 @@ import { lintFile } from '../dist/src/lint.js';
 // ---------------------------------------------------------------------------
 
 const PROBLEM_LINE = [
-  'TEMPLATE problem-line',
+  'TEMPLATE problem-line:',
   '  SLOTS:',
   '    name:        TEXT MAX_WORDS 3    "short label for the problem"',
   '    description: TEXT MAX_WORDS 120  "what the problem is and where"',
   '    severity:    NUMBER 0..100       "severity score, higher = worse"',
   '  BODY:',
-  '    {name} | {description} | {severity}',
+  '    {name} | {description} | {severity}', '  :BODY',
   '  EXAMPLE:',
   '    missing meta description | la pagina prodotto non ha meta description | 70',
-  '    slow LCP | Largest Contentful Paint 4.2s su mobile, oltre la soglia | 85',
+  '    slow LCP | Largest Contentful Paint 4.2s su mobile, oltre la soglia | 85', '  :EXAMPLE',
 ].join('\n');
 
 {
@@ -37,7 +37,7 @@ const PROBLEM_LINE = [
   assert.ok(out.includes('- **severity** — number (0–100) — severity score, higher = worse'), 'number range');
   assert.ok(out.includes('<example>') && out.includes('</example>'), 'EXAMPLE wrapped in <example> tags');
   assert.ok(out.includes('slow LCP | Largest Contentful Paint 4.2s su mobile, oltre la soglia | 85'), 'multi-line example verbatim');
-  assert.ok(!out.includes('SLOTS:') && !out.includes('EXAMPLE:'), 'raw region keywords not leaked');
+  assert.ok(!out.includes('SLOTS:') && !out.includes('EXAMPLE:', ':EXAMPLE'), 'raw region keywords not leaked');
 }
 
 console.log('shapeCompiler record-template render tests passed.');
@@ -58,7 +58,7 @@ console.log('shapeCompiler record-template render tests passed.');
 
 {
   const body = [
-    'TEMPLATE finding',
+    'TEMPLATE finding:',
     '  SLOTS:',
     '    title: TEXT MAX_WORDS 6 "title"',
     '    fix:   <fix>            "the single fix"',
@@ -83,25 +83,25 @@ console.log('shapeCompiler ref-resolution tests passed.');
 
 {
   const row = [
-    'TEMPLATE tech-entry',
+    'TEMPLATE tech-entry:',
     '  SLOTS:',
     '    name:    TEXT MAX_WORDS 4 "name"',
     '    version: TEXT MAX_WORDS 4 "version"',
     '  BODY:',
-    '    {name} {version}',
+    '    {name} {version}', '  :BODY',
     '  EXAMPLE:',
-    '    TypeScript 5.6',
+    '    TypeScript 5.6', '  :EXAMPLE',
   ].join('\n');
   const list = [
-    'TEMPLATE project-stack',
+    'TEMPLATE project-stack:',
     '  SLOTS:',
     '    entries: LIST <tech-entry> >=1 "rows"',
     '  BODY:',
     '    stack:',
-    '    {entries}',
+    '    {entries}', '  :BODY',
     '  EXAMPLE:',
     '    stack:',
-    '    {tech-entry.EXAMPLE}',
+    '    {tech-entry.EXAMPLE}', '  :EXAMPLE',
   ].join('\n');
   const templates = [{ name: 'tech-entry', body: row }, { name: 'project-stack', body: list }];
 
@@ -134,7 +134,7 @@ console.log('shapeCompiler EXAMPLE-composition tests passed.');
 
 {
   const body = [
-    'TEMPLATE problems-report',
+    'TEMPLATE problems-report:',
     '  SLOTS:',
     '    problems: LIST <problem-line> >=1  "every SEO issue found"',
     '      MUST!  include every issue found in the changed files',
@@ -192,7 +192,7 @@ console.log('shapeCompiler per-slot rules tests passed.');
     'TEMPLATE role-name:',
     '    TEXT REGEX /^[a-z-]+$/ "kebab id"',
     '    EXAMPLE:',
-    '        security-auditor',
+    '        security-auditor', '    :EXAMPLE',
   ].join('\n');
   const t = parseTemplate(body);
   assert.ok(t && t.scalar, 'block-form scalar parsed');

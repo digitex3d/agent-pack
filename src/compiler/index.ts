@@ -7,7 +7,7 @@ import { resolve, dirname, basename, sep } from 'node:path';
 import { unitNameFromPath } from '../ingest.js';
 import type { MainFile } from '../services/mainMetadata.js';
 import { projectAgentFiles } from '../agentDiscovery.js';
-import { type Config, type BundleConfig, type DashboardConfig, type LintConfig, libraryRoots as libraryRootsOf, librariesAliasMap } from '../config.js';
+import { type Config, type BundleConfig, type DashboardConfig, libraryRoots as libraryRootsOf, librariesAliasMap } from '../config.js';
 import type { BundleContext, RoleEntry } from '../dispatch/index.js';
 import { parseAgentSignature } from '../definitionArgs.js';
 import { processImports, SKILL_IMPORT_HINT } from '../dispatch/imports.js';
@@ -52,6 +52,7 @@ import { readsOf, constantOf, parseVarLine, splitInto, takesInto, eachHeadOf } f
 import { refName } from '../../adapters/md/phrases.js';
 import { STORE_FIELD_RE } from '../storeDrivers/filters.js';
 import { storeDriverOf } from '../storeDrivers/registry.js';
+import { collapseBlankRuns } from '../regions.js';
 
 
 // --- Public interfaces ---
@@ -67,7 +68,6 @@ export interface BundleOptions {
   libraryRoots?: string[];
   libraries?: Record<string, string>;
   bundleConfig?: BundleConfig;
-  lintConfig?: LintConfig;
   projectRoot?: string;
   /** Constants known before the imports are read (the implicit `name`); an imported one overrides them. */
   vars?: Record<string, string>;
@@ -143,7 +143,6 @@ export function resolveAgentFile(agentName: string, config: Config): string {
 /** Subset of BundleOptions that callers typically vary; the rest is derived from Config. */
 export interface BundleFromConfigOverrides {
   bundleConfig?: BundleConfig;
-  lintConfig?: LintConfig;
   projectRoot?: string;
   vars?: Record<string, string>;
   adapter?: AdapterPlugin;
@@ -188,7 +187,6 @@ function buildBundleOpts(
     libraryRoots: libraryRootsOf(config),
     libraries: librariesAliasMap(config),
     bundleConfig: overrides.bundleConfig,
-    lintConfig: overrides.lintConfig,
     projectRoot: overrides.projectRoot,
     vars: overrides.vars,
     adapter: overrides.adapter,
@@ -265,7 +263,6 @@ export interface MakeContextOpts {
   libraryRoot: string;
   libraryRoots: string[];
   libraries?: Record<string, string>;
-  lintOptions?: LintConfig;
   renderings?: Record<string, Record<string, string>>;
   /** The environment variable the adapter's harness puts its session id in. */
   sessionEnv?: string;
@@ -297,7 +294,6 @@ export function makeBundleContext(opts: MakeContextOpts): BundleContext {
     skills: [],
     variables: [],
     lintErrors: [],
-    lintOptions: opts.lintOptions,
     renderings: opts.renderings,
     sessionEnv: opts.sessionEnv,
     checks: opts.checks ?? null,
@@ -654,7 +650,7 @@ function failOnErrors(errors: LintError[], label: string): void {
 
 /** Collapse runs of 3+ blank lines (residue of import expansion) and trim. */
 function tidyBlankLines(body: string): string {
-  return body.replace(/\n{3,}/g, '\n\n').trim();
+  return collapseBlankRuns(body).trim();
 }
 
 /** Apply post-process passes that run on the final composed body. */
@@ -890,7 +886,6 @@ export async function bundleAgentObject(opts: BundleOptions): Promise<{
   const ctx = makeBundleContext({
     agentName, libraryRoot, libraryRoots,
     libraries: opts.libraries,
-    lintOptions: opts.lintConfig,
     renderings: opts.adapter?.renderings,
     sessionEnv: opts.adapter?.sessionEnv,
     sources: opts.sources,

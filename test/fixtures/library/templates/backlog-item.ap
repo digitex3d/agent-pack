@@ -10,5 +10,7 @@ EXPORT TEMPLATE backlog-item:
     impact: ENUM[high, medium, low]     "the impact ranking that ordered it"
   BODY:
     [{impact}] {domain}: {action}
+  :BODY
   EXAMPLE:
     [high] parser/structure: centralise scattered parse helpers into one module
+  :EXAMPLE

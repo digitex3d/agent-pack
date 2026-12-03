@@ -24,6 +24,9 @@ import { blockTypeOf, EXPORT_MODIFIER, AGENT_KEYS } from './blockTypes.js';
 import { computeHead, splitExecutorMark } from './executor.js';
 import { parseExportedVar, type VarDecl } from './vars.js';
 
+/** The tokens a block holds as opaque lines, kept as written: a procedure reference, an unknown line, a free block's line. */
+const OPAQUE_KINDS: ReadonlySet<Token['kind']> = new Set(['procRef', 'unknown', 'free']);
+
 /** Why an indented EXPORT is refused — a block's or a variable's alike. */
 const EXPORT_TOP_LEVEL_ONLY = 'EXPORT is only allowed on a top-level block';
 
@@ -404,12 +407,13 @@ export function parseBlocks(source: string): ParseResult {
       continue;
     }
 
-    if (token.kind === 'procRef' || token.kind === 'unknown') {
+    if (OPAQUE_KINDS.has(token.kind)) {
       dangling();
       // Opaque content — attach to the current block under a sentinel keyword
       // so PR3 renderers can roundtrip them verbatim. No error: the lexer's
       // `unknown` already signals weirdness; failing the parse would be too
       // aggressive while the bundler still routes some pass-through prose.
+      // A free block's lines (its closer too) sit beneath its head: their indent says so (src/lexer.ts).
       const indent = 'indent' in token ? token.indent : 0;
       popUntilParentOf(indent);
       const raw = 'raw' in token ? token.raw : '';

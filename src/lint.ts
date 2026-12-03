@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Giuseppe Federico
 import { DECORATOR_MARK, decoratorOf, decoratorItemError, splitDecoratorRest, unknownDecoratorMessage } from './decorators.js';
 import { existsSync, readFileSync } from 'node:fs';
-import { isKeyword, isSilent } from './tokenKinds.js';
+import { isFree, isKeyword, isSilent } from './tokenKinds.js';
+import { FORMULAS, fill } from './formulas.js';
 import { lex, lexRaw, type Token, type Keyword, KEYWORDS, GLOBS_LINE, DOMAIN_LINES, isTriggerKind, opensBlock, splitControl, type DimensionLine, type DomainLine } from './lexer.js';
 import { parseDomainLine, domainLineIssue } from './domains.js';
 import { ACTION_VERBS } from './actionVerbs.js';
@@ -21,7 +22,8 @@ import { plugins, pluginOf, pluginOfKey, recordOfLines, lineIssues } from './plu
 import { BLOCK_TYPES, blockTypeOf, EXPORT_MODIFIER, AGENT_KEYS, PLUGIN_KEY, OPERATION_KEY, MAIN_KEY } from './blockTypes.js';
 import { COMPUTE_SECTIONS, executorMark, returnShape, splitExecutorMark } from './executor.js';
 import { parseTypeSpec } from './shapeSchema.js';
-import { SLOT_LINE_RE, VERBATIM_REGIONS } from './shapeCompiler.js';
+import { SLOT_LINE_RE, slotsLineClass } from './shapeCompiler.js';
+import { TEMPLATE_REGIONS, SLOTS_REGION, FREE_ROLE, freeLineRoles, slotsLineHolds } from './regions.js';
 import { STORE_LIFETIMES } from './storeDrivers/types.js';
 import { stripTrailingColon, buildTree, type Node as TreeNode } from './bundlers/renderTree.js';
 import { CHECK_KINDS, condCheckOf, checkedKeyword, sugaredHead, splitMax, maxIssue, type CheckKind, type CheckSite } from './check.js';
@@ -43,12 +45,6 @@ export interface LintError {
   /** Machine data of the diagnostic (a judge verdict: p, key). */
   data?: Record<string, unknown>;
 }
-
-export interface LintOptions {
-  maxLineLength?: number;
-}
-
-export const DEFAULT_MAX_LINE_LENGTH = 180;
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -89,17 +85,6 @@ function validateTriggerContent(content: string): string | null {
 function quoteRaw(token: Token): string {
   if (token.kind === 'blank') return '';
   return ('raw' in token ? token.raw : '').trim().slice(0, 60);
-}
-
-function lengthErrors(file: string, tokens: Token[], maxLen: number): LintError[] {
-  const errors: LintError[] = [];
-  for (const token of tokens) {
-    const raw = 'raw' in token ? token.raw : '';
-    if (raw.length > maxLen) {
-      errors.push({ file, line: token.line, message: `line exceeds max length of ${maxLen} (${raw.length} chars)` });
-    }
-  }
-  return errors;
 }
 
 function nextSubstantive(tokens: Token[], from: number): number {
@@ -252,10 +237,9 @@ function handlerFor(spec: LintSpec, keyword: Keyword): KeywordHandler | undefine
   return base !== null ? spec.keywords.get(base as Keyword) : undefined;
 }
 
-function runLint(spec: LintSpec, file: string, body: string, options: LintOptions): LintError[] {
-  const maxLen = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
+function runLint(spec: LintSpec, file: string, body: string): LintError[] {
   const tokens = desugar(lex(body));
-  const errors: LintError[] = lengthErrors(file, lexRaw(body), maxLen);
+  const errors: LintError[] = [];
 
   // TRANSITIONAL: EXPORT-block files lint metadata in block scope, not file-top.
   // While the ~146 library files still carry file-top metadata they take the
@@ -867,13 +851,9 @@ function cardinalityErrors(
  * `validateBlockContracts`; this function handles the file-level invariants
  * (H1 heading, ABOUT, exactly one FLOW block).
  */
-export function lintFlow(file: string, body: string, options: LintOptions = {}): LintError[] {
+export function lintFlow(file: string, body: string): LintError[] {
   const errors: LintError[] = [];
   const tokens = desugar(lex(body));
-
-  // Line length
-  const maxLen = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
-  errors.push(...lengthErrors(file, lexRaw(body), maxLen));
 
   // ABOUT required
   if (!/^ABOUT\s+\S/m.test(body)) {
@@ -1091,13 +1071,11 @@ function memberErrors(file: string, team: Block): LintError[] {
  * or the kind's own check of the block, when it has one.
  */
 function lintSingleBlockKind(
-  file: string, body: string, key: string, options: LintOptions = {},
+  file: string, body: string, key: string,
   check: (block: Block) => LintError[] = block => checkBlockContract(file, block, key),
 ): LintError[] {
   const errors: LintError[] = [];
   const kind = key.toLowerCase();
-
-  errors.push(...lengthErrors(file, lexRaw(body), options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH));
 
   const blocks = parseBlocks(body).blocks.filter(parsed => parsed.key === key);
   if (blocks.length === 0) {
@@ -1128,31 +1106,31 @@ function lintSingleBlockKind(
  * its lifetime, KEY the field that identifies a record. The record shape lives
  * in a SLOTS region and is validated by the template shape compiler, not here.
  */
-export function lintStore(file: string, body: string, options: LintOptions = {}): LintError[] {
-  return lintSingleBlockKind(file, body, 'STORE', options);
+export function lintStore(file: string, body: string): LintError[] {
+  return lintSingleBlockKind(file, body, 'STORE');
 }
 
 /**
  * A dimension declares an answer about the code the apx keeps: ABOUT, FOR,
  * EACH and STORE once each, its rules beside them — all from its block contract.
  */
-export function lintDimension(file: string, body: string, options: LintOptions = {}): LintError[] {
-  return lintSingleBlockKind(file, body, 'DIMENSION', options, block => dimensionBlockErrors(file, [block]));
+export function lintDimension(file: string, body: string): LintError[] {
+  return lintSingleBlockKind(file, body, 'DIMENSION', block => dimensionBlockErrors(file, [block]));
 }
 
 /** A domain declares a region of the code: ABOUT and FOR once each, its globs from the project root. */
-export function lintDomain(file: string, body: string, options: LintOptions = {}): LintError[] {
-  return lintSingleBlockKind(file, body, 'DOMAIN', options, block => domainBlockErrors(file, [block]));
+export function lintDomain(file: string, body: string): LintError[] {
+  return lintSingleBlockKind(file, body, 'DOMAIN', block => domainBlockErrors(file, [block]));
 }
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-export const lintPolicy     = (file: string, body: string, options: LintOptions = {}) => runLint(POLICY_SPEC,     file, body, options);
-export const lintProcedure  = (file: string, body: string, options: LintOptions = {}) => runLint(PROCEDURE_SPEC,  file, body, options);
-export const lintRole       = (file: string, body: string, options: LintOptions = {}) => runLint(ROLE_SPEC,       file, body, options);
-export const lintTemplate   = (file: string, body: string, options: LintOptions = {}) => runLint(TEMPLATE_SPEC,   file, body, options);
+export const lintPolicy     = (file: string, body: string) => runLint(POLICY_SPEC,     file, body);
+export const lintProcedure  = (file: string, body: string) => runLint(PROCEDURE_SPEC,  file, body);
+export const lintRole       = (file: string, body: string) => runLint(ROLE_SPEC,       file, body);
+export const lintTemplate   = (file: string, body: string) => runLint(TEMPLATE_SPEC,   file, body);
 
 /**
  * The old folder-per-agent layout: `<team>/definitions/<name>/agent.ap`. The
@@ -1293,7 +1271,7 @@ function editDistance(first: string, second: string): number {
 
 /** Every word a line may open with: keywords, aliases, hooks, block kinds, template regions. */
 function vocabulary(): string[] {
-  return [...KEYWORDS, ...Object.keys(BLOCK_TYPES), ...VERBATIM_REGIONS];
+  return [...KEYWORDS, ...Object.keys(BLOCK_TYPES), ...TEMPLATE_REGIONS];
 }
 
 /** ` — did you mean \`x\`?` when a word is one or two edits from a known one. */
@@ -1373,8 +1351,6 @@ function varLineErrors(token: Extract<Token, { kind: 'keyword' }>, ancestors: st
     errors.push(`a module exports a SESSION variable (\`EXPORT SESSION VAR ${decl.name}\`) for every agent that imports it — in a body, assign it with \`VAR ${decl.name}:\` or \`DO … INTO ${decl.name}\``);
   } else if (decl.block && !deeper) {
     errors.push(`\`${written}\` assigns the outcome of a block — indent that block beneath it`);
-  } else if (!decl.block && deeper) {
-    errors.push(`\`${written}\` has indented lines beneath — missing ':' (\`${written}:\` assigns their outcome)`);
   }
   return errors;
 }
@@ -1414,7 +1390,7 @@ const REMOVED_KEYWORDS: Record<string, string> = {
  * An ELSE holds no condition of its own: any other text on it is an error too,
  * and an ELSE IF a plain one — its checked or starred forms are not supported.
  */
-function headColonError(token: KeywordToken): string | null {
+function branchHeadError(token: KeywordToken): string | null {
   const head = token.raw.trim().split(/\s/)[0];
   if ((CHECK_KINDS as readonly string[]).includes(token.keyword)) {
     return opensBlock(token) ? null : `${head} opens a block — write \`${head} <condition>:\``;
@@ -1463,6 +1439,86 @@ function earlierSiblings(tokens: Token[], index: number): Token[] {
   return siblings;
 }
 
+/** What the lint says of a source's layout: heads, indentation, free blocks. */
+const SAY_LAYOUT = FORMULAS.messages.layout;
+
+/**
+ * Only a line that ends with `:` has more-indented lines beneath it: any other
+ * with lines indented under it is an error — its colon missing, or their
+ * indentation too deep. A conditional or loop head opens a block by what it is,
+ * body or not (branchHeadError). In a SLOTS region a line holds, with no colon,
+ * what blocks.json's `beneath` lets it: a field its rules, a rule its criteria.
+ */
+function headError(tokens: Token[], index: number, inSlots: boolean): string | null {
+  const token = tokens[index];
+  const branch = isKeyword(token) ? branchHeadError(token) : null;
+  if (branch) return branch;
+  return holdsLinesWithoutColon(tokens, index, inSlots) ? linesBeneathError(token) : null;
+}
+
+/** Whether the line at `index` has more-indented lines beneath it with no colon of its own to open them. */
+function holdsLinesWithoutColon(tokens: Token[], index: number, inSlots: boolean): boolean {
+  const token = tokens[index];
+  const next = nextSubstantive(tokens, index + 1);
+  if (next === -1 || tokens[next].indent <= token.indent || !('raw' in token) || token.raw.trimEnd().endsWith(':')) return false;
+  // An exported variable has no body, colon or not: its own error says so.
+  return !exportedVar(token) && !(inSlots && slotsHold(token.raw, tokens[next]));
+}
+
+/** The error of a line with indented lines beneath and no colon — a VAR's names what its colon does. */
+function linesBeneathError(token: Token): string {
+  if (isKeyword(token) && isVarKeyword(token.keyword)) return fill(SAY_LAYOUT.varBeneath, { written: token.raw.trim() });
+  return fill(SAY_LAYOUT.linesBeneath, { written: quoteRaw(token) });
+}
+
+/** Whether the SLOTS line `parent` may hold the line `child` indented beneath it (src/regions.ts `beneath`). */
+function slotsHold(parent: string, child: Token): boolean {
+  const parentClass = slotsLineClass(parent);
+  const childClass = 'raw' in child ? slotsLineClass(child.raw) : null;
+  return parentClass !== null && childClass !== null && slotsLineHolds(parentClass, childClass);
+}
+
+/**
+ * What indentation cannot say unambiguously: a tab in it, and a line stepping
+ * back to a level no line above it opened. Any step is accepted — its width is
+ * style. Read on the lines as written, before desugaring moves any.
+ */
+function indentationErrors(body: string): { line: number; message: string }[] {
+  const errors: { line: number; message: string }[] = [];
+  /** The indentation of the lines enclosing the next one, outermost first. */
+  const open: number[] = [];
+  for (const token of lexRaw(body)) {
+    if (isSilent(token) || isFree(token) || !('raw' in token)) continue;
+    const message = TAB_IN_MARGIN_RE.test(token.raw) ? SAY_LAYOUT.tabInMargin : stepBackError(open, token.indent);
+    if (message) errors.push({ line: token.line, message });
+  }
+  return errors;
+}
+
+/** A tab before a line's first character. */
+const TAB_IN_MARGIN_RE = /^[ ]*\t/;
+
+/**
+ * Where a line at `indent` stands among the `open` indentations above it, which
+ * it updates: the error of a step back to an indentation none of them has.
+ */
+function stepBackError(open: number[], indent: number): string | null {
+  let steppedBack = false;
+  while (open.length && open[open.length - 1] > indent) { open.pop(); steppedBack = true; }
+  const enclosing = open.length ? open[open.length - 1] : 0;
+  if (enclosing !== indent) open.push(indent);
+  return steppedBack && enclosing < indent ? fill(SAY_LAYOUT.stepsBack, { indent }) : null;
+}
+
+/** A free block's head with no closer, and a closer with no head (src/regions.ts). */
+function freeBlockErrors(body: string): { line: number; message: string }[] {
+  return freeLineRoles(body.split(/\r?\n/)).flatMap((role, index) => {
+    if (role.role === FREE_ROLE.head && !role.closed) return [{ line: index + 1, message: fill(SAY_LAYOUT.neverClosed, { key: role.key }) }];
+    if (role.role === FREE_ROLE.stray) return [{ line: index + 1, message: fill(SAY_LAYOUT.closesNothing, { key: role.key }) }];
+    return [];
+  });
+}
+
 /** What is wrong with a decorator line as written: its key, its items. Resolution is the compiler's. */
 function decoratorLineErrors(key: string, rest: string): string[] {
   const spec = decoratorOf(key);
@@ -1486,23 +1542,27 @@ export function checkVocabulary(file: string, body: string): LintError[] {
   const errors: LintError[] = [];
   const err = (line: number, message: string) => errors.push({ file, line, message });
   const tokens = lex(body);
+  for (const error of [...freeBlockErrors(body), ...indentationErrors(body)]) err(error.line, error.message);
   /** Enclosing lines, innermost last — a line's parent is the nearest shallower one. */
   const stack: { indent: number; key: string; line: number }[] = [];
   /** The variables this module exports, by name — each once. */
   const exportedVars = new Map<string, number>();
   let exportsNoVariable: boolean | undefined;
   let region = -1;
-  let regionKey = '';
 
   for (const [index, token] of tokens.entries()) {
     if (token.kind === 'blank' || token.kind === 'comment') continue;
+    // A free block's line is read by no one — but a `{{…}}` read in it would fail in silence.
+    if (isFree(token)) {
+      if (readsOf(token.raw).length > 0) err(token.line, fill(SAY_LAYOUT.readInFree, { head: token.head }));
+      continue;
+    }
+    const head = headError(tokens, index, region >= 0 && token.indent > region);
+    if (head) err(token.line, head);
     if (region >= 0) {
       if (token.indent > region) {
-        const typeError = regionKey === 'SLOTS' && 'raw' in token ? slotTypeError(token.raw) : null;
+        const typeError = 'raw' in token ? slotTypeError(token.raw) : null;
         if (typeError) err(token.line, typeError);
-        if (regionKey !== 'SLOTS' && 'raw' in token && readsOf(token.raw).length > 0) {
-          err(token.line, `a template's ${regionKey} is literal text — no \`{{…}}\` is read there`);
-        }
         continue;
       }
       region = -1;
@@ -1530,7 +1590,8 @@ export function checkVocabulary(file: string, body: string): LintError[] {
         key = mark.word;
         if (key !== 'PROCEDURE') err(token.line, `\`${key}${executorMark(mark.executor)}\`: only a PROCEDURE head takes an executor mark — a delegate (*) or a program (**) carries its body out`);
       }
-      if (VERBATIM_REGIONS.includes(key)) { region = token.indent; regionKey = key; continue; }
+      if (key === SLOTS_REGION) { region = token.indent; continue; }
+      if (TEMPLATE_REGIONS.includes(key)) continue;
       if (!LINE_OWNERS.has(key) && !blockTypeOf(key)) err(token.line, unknownKeyword(key));
     } else if (token.kind === 'keyword') {
       key = token.keyword as string;
@@ -1543,8 +1604,6 @@ export function checkVocabulary(file: string, body: string): LintError[] {
       if (token.executor && (token.level ?? 0) > 0) {
         err(token.line, `\`${token.raw.trim().split(/\s/)[0]}\` is not allowed — a condition has one judge: write ${key}! / ${key}!! (a judge decides) or ${key}* / ${key}** (a delegate or a program decides): "${quoteRaw(token)}"`);
       }
-      const colon = headColonError(token);
-      if (colon) err(token.line, colon);
       const chain = key === 'ELSE' ? elseChainError(tokens, index) : null;
       if (chain) err(token.line, chain);
       if (key === 'COMPUTE' && splitBy(token.rest)) err(token.line, 'BY ends only an ASK, a DELEGATE or a FORK line — COMPUTE is carried out by a program');
@@ -1714,10 +1773,10 @@ function computeBlockErrors(file: string, body: string): LintError[] {
   return errors;
 }
 
-export function lintFile(file: string, body: string, options: LintOptions = {}): LintError[] {
+export function lintFile(file: string, body: string): LintError[] {
   // Both checks read a list's form (the vocabulary's, and APPLIES's own payload check): one error per line and message.
   const seen = new Set<string>();
-  return [...checkVocabulary(file, body), ...lintByKind(file, body, options)].filter(error => {
+  return [...checkVocabulary(file, body), ...lintByKind(file, body)].filter(error => {
     const key = `${error.line}\0${error.message}`;
     return !seen.has(key) && !!seen.add(key);
   });
@@ -1743,7 +1802,7 @@ function withoutExportedVars(body: string): { body: string; onlyVars: boolean } 
   return { body: lines.join('\n'), onlyVars: rest.length === 0 };
 }
 
-function lintByKind(file: string, body: string, options: LintOptions): LintError[] {
+function lintByKind(file: string, body: string): LintError[] {
   if (LEGACY_AGENT_DIR_RE.test(file)) {
     return [{
       file, line: 1,
@@ -1772,17 +1831,17 @@ function lintByKind(file: string, body: string, options: LintOptions): LintError
   // `policies/x.ap` holding only ALWAYS/NEVER lines is still a policy.
   // `kindFromDir` derives this from the one kind registry.
   switch (kindFromDir(file)) {
-    case 'policy':    return lintPolicy(file, body, options);
-    case 'procedure': return lintProcedure(file, body, options);
-    case 'role':      return lintRole(file, body, options);
-    case 'template':  return lintTemplate(file, body, options);
-    case 'flow':      return lintFlow(file, body, options);
-    case 'store':     return lintStore(file, body, options);
-    case 'dimension': return lintDimension(file, body, options);
-    case 'domain':    return lintDomain(file, body, options);
+    case 'policy':    return lintPolicy(file, body);
+    case 'procedure': return lintProcedure(file, body);
+    case 'role':      return lintRole(file, body);
+    case 'template':  return lintTemplate(file, body);
+    case 'flow':      return lintFlow(file, body);
+    case 'store':     return lintStore(file, body);
+    case 'dimension': return lintDimension(file, body);
+    case 'domain':    return lintDomain(file, body);
   }
   const plugin = pluginOf(kindFromDir(file));
-  if (plugin) return lintSingleBlockKind(file, body, plugin.key, options, block => pluginBlockErrors(file, [block]));
+  if (plugin) return lintSingleBlockKind(file, body, plugin.key, block => pluginBlockErrors(file, [block]));
   // tool / generic (agents, teams, orchestration): a `.ap` holding an
   // `EXPORT AGENT … AS …` block or the file-top AS/MANDATE form — validated by
   // `lintAgentBlocks`. Tools have no dedicated linter and inline cleanly here.

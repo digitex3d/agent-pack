@@ -10,5 +10,7 @@ EXPORT TEMPLATE acceptance-criteria:
     result:  TEXT  "the expected, observable result"
   BODY:
     Given {context}, when {action}, then {result}.
+  :BODY
   EXAMPLE:
     Given a card with no priority, when it enters Ready, then it is moved to Needs Clarification.
+  :EXAMPLE

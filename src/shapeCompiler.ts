@@ -15,15 +15,19 @@
  *
  * Grammar:
  *
- *   TEMPLATE problem-line
+ *   TEMPLATE problem-line:
  *     SLOTS:
  *       name:        TEXT MAX_WORDS 3    "short label"
  *       severity:    NUMBER 0..100       "severity score"
  *       fixes:       LIST <fix>          "suggested fixes"
  *     BODY:
  *       {name} | {severity}
+ *     :BODY
  *     EXAMPLE:
  *       missing meta description | 70
+ *     :EXAMPLE
+ *
+ *   BODY and EXAMPLE are free blocks, read by no one up to their closer (src/regions.ts).
  *
  *   scalar shorthand:  TEMPLATE role-name: TEXT REGEX /^[a-z-]+$/ "kebab id"
  *
@@ -37,6 +41,7 @@ import { FORMULAS, fill, refSuffix } from './formulas.js';
 import { markVerbatim } from "./services/text.js";
 import { getIntroByKeyword, toCanonicalKeyword } from './forceLevelConfig.js';
 import { splitList } from './lists.js';
+import { REGION_HEAD_RE, SLOTS_LINE, FREE_ROLE, freeLineRoles, type SlotsLine } from './regions.js';
 
 export interface Range {
   min?: number;
@@ -96,9 +101,8 @@ export function templateLayout(layout: string | null | undefined, slots: readonl
 }
 
 const SHAPE_REF_RE = /@shape\(([a-z][a-z0-9_-]*)\)/g;
-/** A template's regions — their lines are the author's literal text, never keywords. The one list. */
-export const VERBATIM_REGIONS: readonly string[] = ['SLOTS', 'BODY', 'EXAMPLE'];
-const REGION_RE = new RegExp(`^(\\s*)(${VERBATIM_REGIONS.join('|')}):\\s*$`);
+/** The roles of the lines of a free block no reader reads: its content and its closer. */
+const READ_BY_NO_ONE: ReadonlySet<string> = new Set([FREE_ROLE.content, FREE_ROLE.closer]);
 /** Author-facing marker in an EXAMPLE body composing another template's EXAMPLE verbatim. */
 const EXAMPLE_REF_RE = /\{([a-z][a-z0-9_-]*)\.EXAMPLE\}/g;
 
@@ -174,6 +178,20 @@ function ruleIntro(token: string): string | null {
   return getIntroByKeyword(toCanonicalKeyword(token));
 }
 
+/** A SLOTS line saying what a judge's answer means for the rule above it: `YES …` / `NO …`. */
+const CRITERION_RE = /^(YES|NO)\s+(.+)$/;
+/** A SLOTS line opening with a keyword-like word — a rule when the word is a force level. */
+const RULE_RE = /^(!?[A-Z][A-Z0-9-]*!*)\s+(.+)$/;
+
+/** The class of a SLOTS line (src/regions.ts): a field, a force-level rule, a YES/NO criterion — null for any other. */
+export function slotsLineClass(line: string): SlotsLine | null {
+  const trimmed = line.trim();
+  if (SLOT_LINE_RE.test(trimmed)) return SLOTS_LINE.field;
+  if (CRITERION_RE.test(trimmed)) return SLOTS_LINE.criterion;
+  const rule = RULE_RE.exec(trimmed);
+  return rule && ruleIntro(rule[1]) ? SLOTS_LINE.rule : null;
+}
+
 /**
  * Parse the SLOTS region. Two lexically disjoint line classes:
  *   - `lowercase-name[?]: TYPE …`  → a new slot declaration
@@ -196,14 +214,14 @@ function parseSlots(lines: string[]): Slot[] {
       out.push({ name: match[1], optional: match[2] === '?', typePhrase: typeToPhrase(typePart), rawType: typePart, description: desc, rules: [], rawRules: [] });
       continue;
     }
-    const cm = trimmed.match(/^(YES|NO)\s+(.+)$/);
+    const cm = trimmed.match(CRITERION_RE);
     if (cm) {
       const rule = out[out.length - 1]?.rawRules?.at(-1);
       if (!rule) throw new Error(`"${trimmed}" has no slot rule above it — YES and NO say what a judge's answer means for the rule above`);
       (rule.criteria ??= {})[cm[1] === 'YES' ? 'yes' : 'no'] = cm[2].trim();
       continue;
     }
-    const rm = trimmed.match(/^(!?[A-Z][A-Z0-9-]*!*)\s+(.+)$/);
+    const rm = trimmed.match(RULE_RE);
     if (rm) {
       const intro = ruleIntro(rm[1]);
       if (intro) {
@@ -226,12 +244,19 @@ function parseSlots(lines: string[]): Slot[] {
  */
 export function parseTemplate(body: string): ParsedTemplate | null {
   const lines = body.split('\n');
+  const roles = freeLineRoles(lines);
   const regions: Record<string, string[]> = {};
   let cur: string | null = null;
   let curIndent = 0;
-  for (const raw of lines) {
-    const mk = raw.match(REGION_RE);
-    if (mk) { cur = mk[2]; curIndent = mk[1].length; regions[cur] = regions[cur] ?? []; continue; }
+  for (const [index, raw] of lines.entries()) {
+    const role = roles[index];
+    // A free block's lines are its content, as written, up to its closer.
+    if (role.role === FREE_ROLE.head) { regions[role.key] = regions[role.key] ?? []; cur = null; continue; }
+    if (role.role === FREE_ROLE.content) { regions[role.key].push(raw); continue; }
+    if (role.role === FREE_ROLE.closer) continue;
+    // SLOTS ends where its indentation does.
+    const mk = REGION_HEAD_RE.exec(raw)?.groups;
+    if (mk) { cur = mk.key; curIndent = mk.margin.length; regions[cur] = regions[cur] ?? []; continue; }
     if (cur) {
       if (raw.trim() === '') { regions[cur].push(''); continue; }
       const ind = (raw.match(/^\s*/) as RegExpMatchArray)[0].length;
@@ -251,7 +276,7 @@ export function parseTemplate(body: string): ParsedTemplate | null {
 
   // Scalar shorthand: a bare TYPE on the header (`TEMPLATE name: TYPE …`) or on
   // the first content line under `TEMPLATE name:` (block form).
-  const decl = scalarDecl(body, lines);
+  const decl = scalarDecl(lines.filter((_line, index) => !READ_BY_NO_ONE.has(roles[index].role)));
   if (decl) {
     const { typePart, desc } = splitDesc(decl);
     return { slots: [], bodyLayout: null, example, scalar: { typePhrase: typeToPhrase(typePart), rawType: typePart, description: desc } };
@@ -259,9 +284,9 @@ export function parseTemplate(body: string): ParsedTemplate | null {
   return null;
 }
 
-/** Locate a scalar template's bare TYPE declaration, header-inline or first child line. */
-function scalarDecl(body: string, lines: string[]): string | null {
-  const hdr = body.match(/^[ \t]*TEMPLATE\s+[^\s:]+:?[ \t]*(.+)$/m);
+/** Locate a scalar template's bare TYPE declaration, header-inline or first child line — free blocks' content aside. */
+function scalarDecl(lines: string[]): string | null {
+  const hdr = lines.join('\n').match(/^[ \t]*TEMPLATE\s+[^\s:]+:?[ \t]*(.+)$/m);
   if (hdr && looksTyped(hdr[1].trim())) return hdr[1].trim();
   let seenHeader = false;
   for (const raw of lines) {
@@ -269,7 +294,7 @@ function scalarDecl(body: string, lines: string[]): string | null {
     if (trimmed === '' || trimmed.startsWith('#')) continue;
     if (/^TEMPLATE\b/.test(trimmed)) { seenHeader = true; continue; }
     if (!seenHeader) continue;
-    if (REGION_RE.test(raw)) return null; // hit SLOTS/BODY/EXAMPLE before a type → not scalar
+    if (REGION_HEAD_RE.test(raw)) return null; // hit SLOTS/BODY/EXAMPLE before a type → not scalar
     return looksTyped(trimmed) ? trimmed : null;      // first content line under the header decides
   }
   return null;

@@ -27,7 +27,7 @@ const { lintFlow, lintPolicy, checkVocabulary } = await import('../dist/src/lint
 ABOUT     Test-Driven Development: tester writes failing test, dev implements, tester verifies
 APPLIES      #flow, #tdd
 
-FLOW tdd
+FLOW tdd:
   STEP tester:
     RUN write-failing-test
   STEP developer:
@@ -50,7 +50,7 @@ FLOW tdd
 {
   const noAbout = `# tdd
 
-FLOW tdd
+FLOW tdd:
   STEP tester:
     RUN write-failing-test
 `;
@@ -86,11 +86,11 @@ ABOUT  test
 
 ABOUT  test
 
-FLOW tdd
+FLOW tdd:
   STEP tester:
     RUN step-one
 
-FLOW other
+FLOW other:
   STEP tester:
     RUN step-two
 `;
@@ -110,7 +110,7 @@ FLOW other
 
 ABOUT  step without action
 
-FLOW no-action
+FLOW no-action:
   STEP first:
     RUN step-one
   STEP second:
@@ -135,7 +135,7 @@ FLOW no-action
 
 ABOUT  a step written the old way
 
-FLOW old-step
+FLOW old-step:
   STEP review:
     BY bob
     CONTEXT summary
@@ -161,7 +161,7 @@ FLOW old-step
 // ---------------------------------------------------------------------------
 
 {
-  const errs = (...lines) => checkVocabulary('d.flow.ap', ['FLOW d', '  STEP s:', ...lines.map(l => `    ${l}`), ''].join('\n'))
+  const errs = (...lines) => checkVocabulary('d.flow.ap', ['FLOW d:', '  STEP s:', ...lines.map(l => `    ${l}`), ''].join('\n'))
     .map(e => `${e.line}: ${e.message}`);
   assert.deepEqual(errs('DELEGATE review it INTO notes BY bob AS! brief', 'DELEGATE~ trace it INTO paths BY carol', 'FORK~ wire it INTO wired', 'WAIT paths, wired'), []);
   assert.deepEqual(errs('DELEGATE review it BY bob INTO notes'), ['3: DELEGATE: INTO comes right after the task — write `DELEGATE <task> INTO <name> BY <agent> AS <template>`']);
@@ -200,7 +200,7 @@ FLOW old-step
 
 ABOUT  flow without steps
 
-FLOW no-step
+FLOW no-step:
   RUN some-subflow
 `;
 
@@ -222,7 +222,7 @@ FLOW no-step
 
 ABOUT  nested parallel test
 
-FLOW nested-parallel
+FLOW nested-parallel:
   STEP first:
     RUN step-one
   PARALLEL
@@ -252,7 +252,7 @@ FLOW nested-parallel
 
 ABOUT  flow inside step test
 
-FLOW flow-in-step
+FLOW flow-in-step:
   STEP first:
     RUN step-one
     FLOW nested
@@ -276,7 +276,7 @@ FLOW flow-in-step
 
 ABOUT  test policy
 ALWAYS do something
-FLOW bad-flow
+FLOW bad-flow:
 `;
 
   const errors = lintPolicy('bad.policy.ap', policyWithFlow);
@@ -300,7 +300,7 @@ FLOW bad-flow
   mkdirSync(join(tmp, 'library/flows'), { recursive: true });
   mkdirSync(join(tmp, 'library/templates'), { recursive: true });
   writeFileSync(join(tmp, 'library/templates/brief.ap'), [
-    'EXPORT TEMPLATE brief:', '    ABOUT  what the reviewer is handed', '    SLOTS:', '        plan: TEXT "the plan"', '    BODY:', '        {plan}', '',
+    'EXPORT TEMPLATE brief:', '    ABOUT  what the reviewer is handed', '    SLOTS:', '        plan: TEXT "the plan"', '    BODY:', '        {plan}', '    :BODY', '',
   ].join('\n'), 'utf-8');
 
   writeFileSync(join(tmp, 'agents/standalone/test-agent.ap'), [
@@ -324,7 +324,7 @@ FLOW bad-flow
     '',
     'IMPORT brief FROM library.templates',
     '',
-    'FLOW tdd',
+    'FLOW tdd:',
     '  STEP tester:',
     '    DO write-failing-test',
     '  STEP developer:',
@@ -369,7 +369,7 @@ FLOW bad-flow
 
 ABOUT  a delegation with its own lines
 
-FLOW with-block
+FLOW with-block:
   STEP implement idea:
     DELEGATE implement the idea BY design:
       DO write it test-first

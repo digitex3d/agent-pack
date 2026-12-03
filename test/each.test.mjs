@@ -43,11 +43,11 @@ assert.deepEqual(parseEachHead('parts IN {{parts}} MAX 2'), { error: "`EACH part
 const tmp = mkdtempSync(join(tmpdir(), 'ap-each-'));
 const lib = join(tmp, 'library');
 const team = join(tmp, 'agents', 'teams', 'crew');
-write(join(lib, 'templates', 'part.ap'), ['EXPORT TEMPLATE part:', '  ABOUT   one part', '  SLOTS:', '    goal:   TEXT  "what the part does"', '  BODY:', '    {goal}']);
+write(join(lib, 'templates', 'part.ap'), ['EXPORT TEMPLATE part:', '  ABOUT   one part', '  SLOTS:', '    goal:   TEXT  "what the part does"', '  BODY:', '    {goal}', '  :BODY']);
 write(join(lib, 'templates', 'part-list.ap'), ['IMPORT  part  FROM @main.templates', '', 'EXPORT TEMPLATE part-list:', '  ABOUT   the parts',
-  '  SLOTS:', '    items:   LIST <part> >=1  "the parts"', '  BODY:', '    {items}']);
-write(join(lib, 'templates', 'note.ap'), ['EXPORT TEMPLATE note:', '  ABOUT   a note', '  SLOTS:', '    text:   TEXT  "the note"', '  BODY:', '    {text}']);
-write(join(lib, 'templates', 'spec.ap'), ['EXPORT TEMPLATE spec:', '  ABOUT   a zone', '  SLOTS:', '    goal:   TEXT  "what to build"', '  BODY:', '    {goal}']);
+  '  SLOTS:', '    items:   LIST <part> >=1  "the parts"', '  BODY:', '    {items}', '  :BODY']);
+write(join(lib, 'templates', 'note.ap'), ['EXPORT TEMPLATE note:', '  ABOUT   a note', '  SLOTS:', '    text:   TEXT  "the note"', '  BODY:', '    {text}', '  :BODY']);
+write(join(lib, 'templates', 'spec.ap'), ['EXPORT TEMPLATE spec:', '  ABOUT   a zone', '  SLOTS:', '    goal:   TEXT  "what to build"', '  BODY:', '    {goal}', '  :BODY']);
 write(join(lib, 'vars', 'parts.ap'), ['IMPORT  part-list, note  FROM @main.templates', '',
   'EXPORT SESSION VAR parts AS part-list', 'EXPORT SESSION VAR notes AS note', 'EXPORT SESSION VAR loose', 'EXPORT SESSION VAR reports', 'EXPORT SESSION VAR zones']);
 const agentFile = write(join(team, 'builder.ap'), ['EXPORT AGENT builder AS builder-role:', '    ABOUT    builds things', '    MANDATE  ship working code',
@@ -134,9 +134,9 @@ const SESSION = 'each-session';
 try {
   const pteam = join(proj, 'agents', 'teams', 'crew');
   write(join(proj, 'agent-pack.config.mjs'), ['export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],", '};']);
-  write(join(proj, 'library', 'templates', 'part.ap'), ['EXPORT TEMPLATE part:', '  ABOUT   one part', '  SLOTS:', '    goal:   TEXT  "what the part does"', '  BODY:', '    {goal}']);
+  write(join(proj, 'library', 'templates', 'part.ap'), ['EXPORT TEMPLATE part:', '  ABOUT   one part', '  SLOTS:', '    goal:   TEXT  "what the part does"', '  BODY:', '    {goal}', '  :BODY']);
   write(join(proj, 'library', 'templates', 'part-list.ap'), ['IMPORT  part  FROM @main.templates', '', 'EXPORT TEMPLATE part-list:', '  ABOUT   the parts',
-    '  SLOTS:', '    items:   LIST <part> >=1  "the parts"', '  BODY:', '    {items}']);
+    '  SLOTS:', '    items:   LIST <part> >=1  "the parts"', '  BODY:', '    {items}', '  :BODY']);
   write(join(proj, 'library', 'vars', 'crew.ap'), ['IMPORT  part-list  FROM @main.templates', '', 'EXPORT SESSION VAR parts AS part-list', 'EXPORT SESSION VAR reports']);
   for (const name of ['lead', 'builder']) {
     write(join(pteam, `${name}.ap`), ['IMPORT parts, reports FROM @main.vars', '', `EXPORT AGENT ${name} AS ${name}-role:`, `    ABOUT    ${name}`, '    MANDATE  do the work', '',

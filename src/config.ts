@@ -11,7 +11,6 @@ import type { AdapterPlugin } from '../adapters/types.js';
 import { resolveAdapter, resolveJudge, checkHarnessNames } from './adapter-registry.js';
 import type { ChecksConfig, JudgeConfig, JudgePlugin } from './judge/types.js';
 import { defaultBundleConfig } from './bundleDefaults.js';
-import { DEFAULT_MAX_LINE_LENGTH } from './lint.js';
 import { parseDuration, DURATION_FORM } from './delegation.js';
 import { DEFAULT_DOMAIN_THRESHOLDS, type DomainThresholds } from './domains.js';
 import { isProbability } from './judge/lock.js';
@@ -204,10 +203,6 @@ function readUserConfigLayer(): Record<string, unknown> {
 
 export type BundleConfig = Record<string, boolean>;
 
-export interface LintConfig {
-  maxLineLength: number;
-}
-
 /** A shared library: an alias pointing at a folder on disk. */
 export interface LibraryDef {
   alias: string;
@@ -269,7 +264,6 @@ export interface Config {
    */
   sharedLibraries?: LibraryDef[];
   bundle: BundleConfig;
-  lint: LintConfig;
   adapters: AdapterPlugin[];
   /** The judge phase — null (no `judge` key) turns it off. */
   judge?: JudgeConfig | null;
@@ -321,10 +315,6 @@ export function adapterNames(config: Config): string[] {
 }
 
 const OUTPUT_DIR = '.agent-pack/compiled';
-
-const LINT_DEFAULTS: LintConfig = {
-  maxLineLength: DEFAULT_MAX_LINE_LENGTH,
-};
 
 /** The judge lock's default path, from the project root. */
 export const JUDGE_LOCK_DEFAULT = 'agent-pack.judge.lock';
@@ -565,7 +555,7 @@ export function resolveDelegateConfig(raw: unknown): DelegateConfig {
   return { default: name, models: models as Record<string, string> };
 }
 
-const DEFAULTS: Omit<Config, 'bundle' | 'lint' | 'adapters' | 'userRoot' | 'judge' | 'checks' | 'delegate'> = {
+const DEFAULTS: Omit<Config, 'bundle' | 'adapters' | 'userRoot' | 'judge' | 'checks' | 'delegate'> = {
   agentsDir: 'agents',
   teamsDir: 'agents/teams',
   outputDir: OUTPUT_DIR,
@@ -599,7 +589,6 @@ export async function loadConfig(args: string[]): Promise<Config> {
   const userConfig: any = mergeConfigLayers(userLayer, projectConfig);
 
   const userBundle = userConfig.bundle || {};
-  const userLint = userConfig.lint || {};
 
   const agentsDir = resolve(userConfig.agentsDir || DEFAULTS.agentsDir);
   const teamsDir = resolve(userConfig.teamsDir || DEFAULTS.teamsDir);
@@ -636,9 +625,6 @@ export async function loadConfig(args: string[]): Promise<Config> {
     userRoot: userHomeDir(),
     sharedLibraries,
     bundle: { ...defaultBundleConfig(), ...userBundle },
-    lint: {
-      maxLineLength: userLint.maxLineLength ?? LINT_DEFAULTS.maxLineLength,
-    },
     adapters: checkHarnessNames((userConfig.adapters || []).map(resolveAdapter)),
     judge: resolveJudgeConfig(userConfig.judge, projectRoot),
     checks: resolveChecksConfig(userConfig.checks),

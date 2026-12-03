@@ -7,6 +7,7 @@
  */
 import { FORMULAS } from '../formulas.js';
 import { lex, escapeRegex, type Keyword } from '../lexer.js';
+import { collapseBlankRuns, dedentWidth, freeContentMargins } from '../regions.js';
 import { parseBlocks, type Block } from '../parseBlocks.js';
 export { escapeRegex };
 
@@ -50,9 +51,10 @@ export function unwrapExportFile(body: string): string {
   const dedentByLine = new Map<number, number>();
   const dropLine = new Set<number>();
 
+  const freeMargins = freeContentMargins(lines);
   for (const block of exportedBlocksOf(blocks)) {
     dropLine.add(block.startLine);
-    indexBlockDedent(block, dedentByLine);
+    indexBlockDedent(block, dedentByLine, freeMargins);
   }
 
   const out: string[] = [];
@@ -75,11 +77,12 @@ export function unwrapExportFile(body: string): string {
  * shared by {@link unwrapExportFile} (whole file) and {@link exportedBlockBodies}
  * (per block).
  */
-function indexBlockDedent(block: Block, dedentByLine: Map<number, number>): void {
+function indexBlockDedent(block: Block, dedentByLine: Map<number, number>, freeMargins: ReadonlyMap<number, number>): void {
   const childIndent = firstChildIndent(block.children);
   if (childIndent === null) return;
   for (const ln of descendantLines(block.children)) {
-    dedentByLine.set(ln, childIndent);
+    // A free block's content gives up no more than its own margin (src/regions.ts).
+    dedentByLine.set(ln, dedentWidth(childIndent, ln - 1, freeMargins));
   }
 }
 
@@ -111,9 +114,10 @@ export interface ExportedBlockBody {
  */
 export function exportedBlockBodies(source: string): ExportedBlockBody[] {
   const lines = source.split(/\r?\n/);
+  const freeMargins = freeContentMargins(lines);
   return exportedBlocksOf(parseBlocks(source).blocks).map(block => {
     const dedentByLine = new Map<number, number>();
-    indexBlockDedent(block, dedentByLine);
+    indexBlockDedent(block, dedentByLine, freeMargins);
     const out: string[] = [];
     for (const [lineNo, dedent] of [...dedentByLine.entries()].sort((left, right) => left[0] - right[0])) {
       const raw = lines[lineNo - 1] ?? '';
@@ -132,11 +136,8 @@ export function exportedBlockBodies(source: string): ExportedBlockBody[] {
  */
 export function nonExportedSource(source: string): string {
   const lines = source.split(/\r?\n/);
-  return nonExportedLines(source)
-    .map(lineNo => lines[lineNo - 1])
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  // A free block's runs of blank lines are content (src/regions.ts).
+  return collapseBlankRuns(nonExportedLines(source).map(lineNo => lines[lineNo - 1]).join('\n')).trim();
 }
 
 /**
@@ -150,9 +151,7 @@ export function nonExportedLines(source: string): number[] {
     owned.add(block.startLine);
     // The decorators above an exported block are its own: they travel with it (src/sources.ts span).
     for (const decorator of block.decorators ?? []) owned.add(decorator.line);
-    const dedentByLine = new Map<number, number>();
-    indexBlockDedent(block, dedentByLine);
-    for (const lineNo of dedentByLine.keys()) owned.add(lineNo);
+    for (const lineNo of descendantLines(block.children)) owned.add(lineNo);
   }
   return source.split(/\r?\n/).map((_line, idx) => idx + 1).filter(lineNo => !owned.has(lineNo));
 }

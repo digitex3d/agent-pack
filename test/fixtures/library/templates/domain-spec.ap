@@ -9,5 +9,7 @@ EXPORT TEMPLATE domain-spec:
     focus: TEXT MAX_WORDS 20  "what to look for when scanning the project for this domain"
   BODY:
     {name}: {focus}
+  :BODY
   EXAMPLE:
     parser/structure: how parsing is organised — centralisation, module boundaries, dead code
+  :EXAMPLE

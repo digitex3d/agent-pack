@@ -11,5 +11,7 @@ EXPORT TEMPLATE finding-decision:
     outcome:     TEXT MAX_WORDS 15            "the agreed action item, the rejection reason, or the open note"
   BODY:
     [{verdict}] {observation} -> {action} ({outcome})
+  :BODY
   EXAMPLE:
     [accepted] parser logic spread across four functions -> centralise into one module (added to backlog)
+  :EXAMPLE

@@ -47,10 +47,10 @@ pin('/lib/stores/x.ap', FOO, [VOCAB_FOO, [1, 'store has no STORE block', null]])
 pin('/lib/dimensions/x.ap', FOO, [VOCAB_FOO, [1, 'dimension has no DIMENSION block', null]]);
 pin('/lib/domains/x.ap', FOO, [VOCAB_FOO, [1, 'domain has no DOMAIN block', null]]);
 
-// The options reach every built-in linter (maxLineLength).
+// A line's length is no compile error: the old `maxLineLength` option is ignored, by every built-in linter.
 const LONG = `ABOUT ${'word '.repeat(10)}\n`;
 for (const [dir, message] of Object.entries(BUILT_IN)) {
-  pin(`/lib/${dir}/x.ap`, LONG, [[1, 'line exceeds max length of 20 (56 chars)', null], [1, message, null]], { maxLineLength: 20 });
+  pin(`/lib/${dir}/x.ap`, LONG, [[1, message, null]], { maxLineLength: 20 });
 }
 
 // Clean files lint clean.
@@ -90,7 +90,7 @@ pin('/lib/gadgets/x.ap', 'GADGET x:\n    ABOUT a\n    PART p\n    PART q\n', [[1
 pin('/lib/gadgets/y.ap', 'GADGET x:\n    ABOUT a\n    PART p\n', [[1, 'GADGET name "x" does not match filename slug "y"', 'warning']]);
 // Two blocks: the count error, and only the first block is checked (z lacks PART, unreported).
 pin('/lib/gadgets/x.ap', 'GADGET x:\n    ABOUT a\n    PART p\nGADGET z:\n    ABOUT a\n', [[1, 'gadget has 2 GADGET blocks (expected exactly 1)', null]]);
-pin('/lib/gadgets/x.ap', LONG, [[1, 'line exceeds max length of 20 (56 chars)', null], [1, 'gadget has no GADGET block', null]], { maxLineLength: 20 });
+pin('/lib/gadgets/x.ap', LONG, [[1, 'gadget has no GADGET block', null]], { maxLineLength: 20 });
 // A plugin block outside its folder is no kind of its own there.
 pin('/lib/misc/x.ap', 'GADGET x:\n    ABOUT a\n', []);
 pin('/lib/policies/x.ap', 'GADGET x:\n    ABOUT a\n', [[1, 'unexpected line in a policy (expected ALWAYS/NEVER or metadata): "GADGET x:"', null], [1, 'policy has no ALWAYS or NEVER assertion', null]]);

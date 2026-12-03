@@ -12,7 +12,7 @@
   },
 
   "sets": {
-    "$comment": "`@actionVerbs`, `@dimensionLines`, `@domainLines` and `@verbatimRegions` are the code's own lists (src/actionVerbs.ts, src/lexer.ts, src/shapeCompiler.ts). stepVerbs: what a flow's step carries out — the action verbs but ASK: a question is an agent's, a step hands the work over. stepActions: the actions only a flow STEP takes — a fork, the WAIT that takes back what a `~` started, the MARK that binds zones to contracts, the EACH that runs delegations per element. stepFamilies: the families a step admits, for the blocks that hold a step's lines.",
+    "$comment": "`@actionVerbs`, `@dimensionLines`, `@domainLines` and `@templateRegions` are the code's own lists (src/actionVerbs.ts, src/lexer.ts, src/regions.ts — the keys of `regions` below). stepVerbs: what a flow's step carries out — the action verbs but ASK: a question is an agent's, a step hands the work over. stepActions: the actions only a flow STEP takes — a fork, the WAIT that takes back what a `~` started, the MARK that binds zones to contracts, the EACH that runs delegations per element. stepFamilies: the families a step admits, for the blocks that hold a step's lines.",
     "stepVerbs": { "of": "@actionVerbs", "without": ["ASK"] },
     "stepActions": ["FORK", "WAIT", "MARK", "EACH"],
     "stepWork": ["@stepVerbs", "@stepActions", "RUN"],
@@ -46,7 +46,7 @@
     "STORE": {
       "$comment": "A store is a named working table an agent reads and writes. DRIVER names what keeps it — `files` when the line is absent. LASTS is its lifetime, KEY the field that identifies a record so re-ingesting the same thing updates instead of duplicating. The record shape is declared in a SLOTS region — the same grammar TEMPLATE uses, so there is no second type language — or taken from a template by `AS <template>`, never both.",
       "children": { "ABOUT": "0..1", "APPLIES": "0..", "DRIVER": "0..1", "LASTS": "0..1", "KEY": "0..1", "AS": "0..1" },
-      "regions": ["@verbatimRegions"]
+      "regions": ["@templateRegions"]
     },
     "DIMENSION": {
       "$comment": "A dimension is an answer about the code an agent works out once and the apx keeps: ABOUT the question it answers, FOR the files it covers, EACH what to translate in a file, STORE the store whose fields its records have. When it is worth reading is the reader's to say — a WITH names it (src/withUse.ts). Its rules are the force-level families; MEM and WITH are an agent's, not a rule of how a value is produced. Nothing else: no WHEN, no action, no prose line, no nested block (IF, UNTIL…) — checked on the parsed block, at any depth.",
@@ -92,6 +92,13 @@
       "children": { "APPLIES": "0.." },
       "belongsToRole": ["ROLE", "EXPERTISE"]
     }
+  },
+
+  "regions": {
+    "$comment": "The nested blocks of a template's text (and of a store's: its SLOTS), read by src/regions.ts — the lexer reads them, so that small module reads this chapter, never src/blockContracts.ts. `content`: `free` — a free block, read by no one: from its head (`BODY:`) to its closer (`:BODY`, alone on a line at exactly the head's indentation) every line is content, at any indentation; `slots` — a record's fields, ended by indentation like any block. `beneath`: the lines a line of the region may hold indented beneath it although it ends with no colon, by class — `field` a slot (`name[?]: TYPE \"…\"`), `rule` a force-level line, `criterion` a YES or NO line.",
+    "SLOTS": { "content": "slots", "beneath": { "field": ["rule"], "rule": ["criterion"] } },
+    "BODY": { "content": "free" },
+    "EXAMPLE": { "content": "free" }
   },
 
   "bodies": {

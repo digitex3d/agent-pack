@@ -14,5 +14,7 @@ EXPORT TEMPLATE invoke-codex:
         model?:   TEXT  "`-m <model>` when the agent's BUDGET tier maps to a model of codex (the config's `models`) — left out, codex's own default"
     BODY:
         codex exec {model} -C {project} -s workspace-write --skip-git-repo-check --ephemeral --color never -o {answer} {shape} - < {prompt}
+    :BODY
     EXAMPLE:
         codex exec -m gpt-5-codex -C .agent-pack/work/s-1/dlg-1d06e0a6 -s workspace-write --skip-git-repo-check --ephemeral --color never -o .agent-pack/work/s-1/dlg-1d06e0a6.answer.txt --output-schema .agent-pack/work/s-1/dlg-1d06e0a6.schema.json - < .agent-pack/work/s-1/dlg-1d06e0a6.prompt.md
+    :EXAMPLE

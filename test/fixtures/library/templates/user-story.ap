@@ -10,5 +10,7 @@ EXPORT TEMPLATE user-story:
     benefit:   TEXT  "the outcome the capability delivers"
   BODY:
     As a {user-type}, I want {action}, so that {benefit}.
+  :BODY
   EXAMPLE:
     As a board owner, I want cards auto-prioritised, so that the most important work surfaces first.
+  :EXAMPLE

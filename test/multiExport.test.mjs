@@ -37,14 +37,14 @@ const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
       '  SLOTS:',
       '    key: TEXT  "the key"',
       '  BODY:',
-      '    {key}',
+      '    {key}', '  :BODY',
       '',
       'EXPORT TEMPLATE b:',
       '  ABOUT  a list of a',
       '  SLOTS:',
       '    steps: LIST <a> >=1  "one a per line"',
       '  BODY:',
-      '    {steps}',
+      '    {steps}', '  :BODY',
       '',
     ].join('\n'), 'utf-8');
 

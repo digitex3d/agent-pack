@@ -12,7 +12,9 @@ EXPORT TEMPLATE domain-decisions:
   BODY:
     domain: {domain}
     {findings}
+  :BODY
   EXAMPLE:
     domain: parser/structure
     [accepted] parser logic spread across four functions -> centralise into one module (added to backlog)
     [rejected] no caching of bundle output -> add a compile cache (parked as premature)
+  :EXAMPLE

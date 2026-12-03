@@ -309,6 +309,10 @@ await import('./stepIf.test.mjs');
 // --- IF/ELSE IF/ELSE/UNTIL heads end with their colon: `ELSE:` the one form, the colon-less heads named errors ---
 await import('./headColon.test.mjs');
 
+// --- free blocks (BODY: … :BODY), the head rule, indentation, no line length ---
+await import('./freeBlocks.test.mjs');
+await import('./headRule.test.mjs');
+
 // --- PARALLEL EACH: the head, its lint, the list's type, md, apx, Workflow script ---
 await import('./each.test.mjs');
 

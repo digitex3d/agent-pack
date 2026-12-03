@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Giuseppe Federico
 import type { ChecksConfig } from '../judge/types.js';
 import type { DashboardConfig } from '../config.js';
-import type { LintError, LintOptions } from '../lint.js';
+import type { LintError } from '../lint.js';
 import type { Definition } from '../definition.js';
 import type { ExportedBlockBody } from '../services/text.js';
 import type { SourceRegistry } from '../sources.js';
@@ -54,7 +54,6 @@ export interface BundleContext {
   /** The `EXPORT VAR`s the compilation's IMPORTs resolved (src/exportedVars.ts). */
   variables: ImportedVariable[];
   lintErrors: LintError[];
-  lintOptions?: LintOptions;
   /**
    * Harness-native renderings declared by the active adapter
    * (AdapterPlugin.renderings), keyed by keyword then enum value or force level. Absent when

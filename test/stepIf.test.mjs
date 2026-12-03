@@ -64,7 +64,7 @@ try {
   // --- lint: the team file and a flow file both take the IF/ELSE ---
   assert.deepEqual(lintFile(flowsFile, `${crew(['ABOUT  a crew', '', ...FLOW]).join('\n')}\n`), [], 'a team file lints clean');
   const flowFile = join(tmp, 'flows', 'ship.ap');
-  const lintShip = (...lines) => lintFlow(flowFile, ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship', ...lines, ''].join('\n'));
+  const lintShip = (...lines) => lintFlow(flowFile, ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship:', ...lines, ''].join('\n'));
   assert.deepEqual(lintShip(...FLOW.slice(1)), [], 'a flow file lints clean — a step whose DO all sit under an IF included');
 
   // --- lint: an IF with nothing under it is the error it is anywhere else, and lends the step no action ---
@@ -92,7 +92,7 @@ try {
     [`UNTIL is not allowed inside STEP (expected one of: ${STEP_WANTS}, MUST, ALWAYS, SHOULD, MAY, IF, ELSE)`]);
 
   // --- lint: an ELSE with no IF before it in the same body is rejected — the vocabulary check's, which lintFile runs ---
-  const lintShipFile = (...lines) => lintFile(flowFile, ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship', ...lines, ''].join('\n'));
+  const lintShipFile = (...lines) => lintFile(flowFile, ['# ship', '', 'ABOUT  ship it', '', 'FLOW ship:', ...lines, ''].join('\n'));
   assert.deepEqual(lintShipFile('    STEP s:', '        DO  x', '        ELSE:', '            DO  y').map(e => [e.line, e.message]),
     [[8, 'ELSE must follow an IF in the same body']], 'an orphan ELSE in a step');
   assert.deepEqual(lintShipFile('    STEP s:', '        DO  x', '        IF a:', '            DO  y', '    STEP t:', '        ELSE:', '            DO  z')

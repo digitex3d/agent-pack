@@ -42,7 +42,7 @@ const program = (dir, script, manifest, tests) => {
 try {
   write(join(root, 'agent-pack.config.mjs'), ['export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],", '};']);
   write(join(root, 'library', 'templates', 'dose-result.ap'), [
-    'EXPORT TEMPLATE dose-result:', '    ABOUT  a dose', '    SLOTS:', '        mg:  NUMBER  "mg"', '    BODY:', '        {mg} mg',
+    'EXPORT TEMPLATE dose-result:', '    ABOUT  a dose', '    SLOTS:', '        mg:  NUMBER  "mg"', '    BODY:', '        {mg} mg', '    :BODY',
   ]);
   write(join(root, 'library', 'vars', 'clerk.ap'), ['IMPORT dose-result FROM @main.templates', 'EXPORT VAR tolerance = 1', 'EXPORT VAR totals', 'EXPORT VAR document_total', 'EXPORT VAR weight_kg', 'EXPORT VAR dose AS dose-result', 'EXPORT VAR summary', 'EXPORT VAR oddities']);
   const AGENT = [

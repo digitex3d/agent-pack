@@ -17,8 +17,8 @@ const lib = join(tmp, 'library');
 mkdirSync(lib);
 
 const TEMPLATES = [
-  'TEMPLATE report:', '    ABOUT  a report', '    SLOTS:', '        v: TEXT "verdict"', '    BODY:', '        {v}', '',
-  'TEMPLATE note:', '    ABOUT  a note', '    SLOTS:', '        n: TEXT "the note"', '    BODY:', '        {n}', '',
+  'TEMPLATE report:', '    ABOUT  a report', '    SLOTS:', '        v: TEXT "verdict"', '    BODY:', '        {v}', '    :BODY', '',
+  'TEMPLATE note:', '    ABOUT  a note', '    SLOTS:', '        n: TEXT "the note"', '    BODY:', '        {n}', '    :BODY', '',
 ];
 async function compile(name, lines) {
   const file = join(tmp, `${name}.ap`);

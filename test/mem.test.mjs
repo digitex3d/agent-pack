@@ -44,7 +44,7 @@ try {
     '    !MEM      credentials, tokens or secrets',
     '    WHEN asked to review:',
     '        DO    read the diff',
-    '        MEM   the confirmed project profile',
+    '        MEM   the confirmed project profile:',
     '            AS report',
     '',
     'ROLE rev-role:',
@@ -56,7 +56,7 @@ try {
     '    SLOTS:',
     '        v: TEXT "verdict"',
     '    BODY:',
-    '        {v}',
+    '        {v}', '    :BODY',
     '',
   ]);
 

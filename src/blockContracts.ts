@@ -10,7 +10,7 @@
 import { DIMENSION_LINES, DOMAIN_LINES, type Keyword } from './lexer.js';
 import { ACTION_VERBS } from './actionVerbs.js';
 import { getFamilyBases } from './forceLevelConfig.js';
-import { VERBATIM_REGIONS } from './shapeCompiler.js';
+import { TEMPLATE_REGIONS } from './regions.js';
 import { FORMULAS, fill } from './formulas.js';
 import BLOCKS_JSON from './config/blocks.json' with { type: 'json' };
 
@@ -46,7 +46,7 @@ export interface BlockContract {
   excluded?: Partial<Record<Keyword, string>>;
   /**
    * The regions it holds — nested blocks of the author's text (a store's
-   * SLOTS: VERBATIM_REGIONS), never read as lines. Any other nested block opens on a line the
+   * SLOTS: TEMPLATE_REGIONS, src/regions.ts), never read as lines. Any other nested block opens on a line the
    * contract must allow, and its keyword lines are held to the contract too.
    */
   regions?: readonly string[];
@@ -104,7 +104,7 @@ const CODE_SETS: Record<string, readonly string[]> = {
   actionVerbs: ACTION_VERBS,
   dimensionLines: DIMENSION_LINES,
   domainLines: DOMAIN_LINES,
-  verbatimRegions: VERBATIM_REGIONS,
+  templateRegions: TEMPLATE_REGIONS,
 };
 
 /** A mistake in blocks.json itself: the build stops on it, naming the place. */

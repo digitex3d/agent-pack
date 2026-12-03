@@ -28,6 +28,7 @@ import { parseBlocks } from './parseBlocks.js';
 import { buildRoleIndex, resolveRole, roleHolders, ambiguousRoleMessage, type RoleIndex } from './roleIndex.js';
 import { DELEGATION_VERBS, ASYNC_MARK } from './delegation.js';
 import { escapeRegex } from './lexer.js';
+import { collapseBlankRuns } from './regions.js';
 import {
   type AgentInfo,
   readTeamMembers,
@@ -491,7 +492,8 @@ export async function buildOrchestrationContent(opts: OrchestrationSectionOption
   // its flows (and knows whether this harness runs them as scripts).
   const teams: TeamInfo[] = teamRaws.map(teamRaw => {
     ctx.flowCommand = id => apxCommand(teamRaw.name, 'flow', id);
-    const routingBody = readsOf.get(teamRaw.teamPath)!(postProcessBody(teamRaw.routingRaw, ctx)).trim().replace(/\n{3,}/g, '\n\n');
+    const reads = readsOf.get(teamRaw.teamPath) ?? teamReads(teamRaw);
+    const routingBody = collapseBlankRuns(reads(postProcessBody(teamRaw.routingRaw, ctx)).trim());
     ctx.flowCommand = undefined;
     return { name: teamRaw.name, about: teamRaw.about, members: teamRaw.members, routingBody };
   });
@@ -505,7 +507,7 @@ export async function buildOrchestrationContent(opts: OrchestrationSectionOption
   ];
 
   return {
-    content: parts.filter(Boolean).map(part => part.trim()).join('\n\n').replace(/\n{3,}/g, '\n\n').trim(),
+    content: collapseBlankRuns(parts.filter(Boolean).map(part => part.trim()).join('\n\n')).trim(),
     standalones: standalones.map(agent => agent.name),
     teams: teams.map(team => team.name),
     held: {

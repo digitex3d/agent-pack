@@ -21,3 +21,4 @@ EXPORT TEMPLATE bug-card:
     impact: {impact}
     priority: {priority}
     definition of done: {definition-of-done}
+  :BODY

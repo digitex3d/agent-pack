@@ -66,7 +66,7 @@ const ok = (r, what) => { assert.equal(r.code, 0, `${what}:\n${r.out}`); return 
 const git = (...args) => { const r = spawnSync('git', args, { cwd: proj, encoding: 'utf-8' }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
 try {
   write(join(proj, 'agent-pack.config.mjs'), ['export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],", '  mark: { max: 3 },', '};']);
-  write(join(proj, 'library', 'templates', 'screen-spec.ap'), ['EXPORT TEMPLATE screen-spec:', '    ABOUT  what one screen does', '    SLOTS:', '        goal: TEXT  "what the screen does"', '    BODY:', '        {goal}']);
+  write(join(proj, 'library', 'templates', 'screen-spec.ap'), ['EXPORT TEMPLATE screen-spec:', '    ABOUT  what one screen does', '    SLOTS:', '        goal: TEXT  "what the screen does"', '    BODY:', '        {goal}', '    :BODY']);
   write(join(proj, 'library', 'vars', 'flow-vars.ap'), ['EXPORT SESSION VAR screens']);
   write(join(proj, 'library', 'domains', 'web.ap'), ['EXPORT DOMAIN web:', '    ABOUT  the web app', '    WRITES IN src/**']);
   write(join(proj, 'library', 'domains', 'styles.ap'), ['EXPORT DOMAIN styles:', '    ABOUT  the styles', '    WRITES IN styles/**']);

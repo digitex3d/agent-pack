@@ -38,6 +38,7 @@ EXPORT TEMPLATE idea-verdict:
     brief: {brief}
     open-questions: {open-questions}
     status: {status}
+  :BODY
   EXAMPLE:
     idea: cache bundle output keyed by source hash to skip recompiles
 
@@ -59,3 +60,4 @@ EXPORT TEMPLATE idea-verdict:
     brief: ADOPT, utility 78 (solid); real measured cost, lean mechanism, gates clear — proceed to plan
     open-questions: invalidation on config change — cheap test: include the config file in the hash
     status: advanced-to-pm
+  :EXAMPLE

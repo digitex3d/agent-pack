@@ -27,3 +27,4 @@ EXPORT TEMPLATE card:
     owner: {owner}
     blocking-reason: {blocking-reason}
     definition-of-done: {definition-of-done}
+  :BODY

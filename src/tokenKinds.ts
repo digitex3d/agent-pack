@@ -14,10 +14,16 @@ type KeywordToken = Extract<Token, { kind: 'keyword' }>;
 const SILENT_KINDS: ReadonlySet<Token['kind']> = new Set(['blank', 'comment']);
 const BLANK_KIND: Token['kind'] = 'blank';
 const KEYWORD_KIND: Token['kind'] = 'keyword';
+const FREE_KIND: Token['kind'] = 'free';
 
 /** A blank line or a comment. */
 export function isSilent(token: Token): boolean {
   return SILENT_KINDS.has(token.kind);
+}
+
+/** A line of a free block — its content or its closer (src/regions.ts). */
+export function isFree(token: Token): token is Extract<Token, { kind: 'free' }> {
+  return token.kind === FREE_KIND;
 }
 
 /** A blank line. */
