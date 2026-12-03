@@ -371,4 +371,7 @@ await import('./callEnvelope.test.mjs');
 // the dashboard: what each rule and trigger weighs, and what the apx reminds the agent of after a command's answer
 await import('./dashboard.test.mjs');
 
+// the engine's reader of the compiled JSON: each function answers as the document class member it replaces
+await import('./compiledReader.test.mjs');
+
 console.log('All tests passed.');

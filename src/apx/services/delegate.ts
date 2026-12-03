@@ -24,6 +24,8 @@ import { sha256Hex } from '../../apdoc/ids.js';
 import { parseDuration, DURATION_FORM } from '../../delegation.js';
 import { DelegationTable, DELEGATION_ID_RE, CONTRACT_ID_RE, MARK_ID_RE, SETTLED_STATES, pieceRecord, pieceOf, runsOf, answerFlag, type DelegationRecord, type DelegationState } from '../delegations.js';
 import { countOf, type ApxHost, type ApxService } from '../service.js';
+import { variableType } from '../compiled.js';
+import { slotResolver, slotsOf } from '../slotSpecs.js';
 
 /** The service's old name: what it says to whoever still calls it. */
 export const OLD_DELEGATE_KIND = 'ask';
@@ -71,9 +73,9 @@ function input(host: ApxHost, args: string[]): number {
   const shape = host.answerShape(spec);
   if (spec.output.holds) return host.print(answers.holds);
   if (!shape) return host.print(answers.text);
-  const slots = host.doc.slotsOf(shape);
+  const slots = slotsOf(host.compiled, shape);
   host.out(fill(answers.shaped, { name: refName(shape) }));
-  return host.print(JSON.stringify(slots ? jsonExample(slots, host.doc.slotResolver()) : {}));
+  return host.print(JSON.stringify(slots ? jsonExample(slots, slotResolver(host.compiled)) : {}));
 }
 
 /** `answer <exe-id> -` — a delegate's answer, checked against its contract, stored and recorded. */
@@ -121,7 +123,7 @@ function known(host: ApxHost, id: string | undefined, usage: string): string | n
   if (id && CONTRACT_ID_RE.test(id)) return id;
   if (!id || !DELEGATION_ID_RE.test(id)) { host.lastCode = host.fail(2, `a piece id is needed (dlg-… or ctr-…) — ${host.cmd} delegate ${usage}`); return null; }
   const { work: base, run } = pieceOf(id);
-  const work = host.doc.meta.background?.[base];
+  const work = host.compiled.meta.background?.[base];
   if (!work) { host.lastCode = host.fail(1, `no flow of ${host.root.name} starts ${base} — the ids are in its compiled flows`); return null; }
   if (work.each && run === null) { host.lastCode = host.fail(2, `${id} runs once per element of an EACH — name the run: ${host.cmd} delegate ${usage.split(' ')[0]} ${id}-<k>, <k> the run's number from 1`); return null; }
   if (!work.each && run !== null) { host.lastCode = host.fail(2, `${base} is in no EACH — it is one piece: ${host.cmd} delegate ${usage.split(' ')[0]} ${base}`); return null; }
@@ -159,7 +161,7 @@ function move(host: ApxHost, table: DelegationTable, record: DelegationRecord, f
 /** A background piece handed to someone else keeps its step's `@WITHIN` and takes its new assignee's own perimeter; a contract keeps its zones. */
 function rebound(host: ApxHost, record: DelegationRecord, assignee: string): Partial<DelegationRecord> {
   if (CONTRACT_ID_RE.test(record.dlg)) return {};
-  const work = host.doc.meta.background?.[pieceOf(record.dlg).work];
+  const work = host.compiled.meta.background?.[pieceOf(record.dlg).work];
   return { perimeter: host.contracts.workPerimeter(work?.within ?? [], assignee) };
 }
 
@@ -169,7 +171,7 @@ const REGISTRY_OPS: Record<string, RegistryOp> = {
   start(host, table, [id]) {
     if (id && CONTRACT_ID_RE.test(id)) return host.fail(2, `a contract starts with the rest of its list — ${host.cmd} contract start <mrk-id> --by <agent>`);
     if (!known(host, id, 'start <dlg-id>')) return host.lastCode;
-    const work = host.doc.meta.background![pieceOf(id!).work];
+    const work = host.compiled.meta.background![pieceOf(id!).work];
     const fresh = pieceRecord({
       dlg: id!, flow: work.flow, step: work.step, into: work.into ?? '', assignee: work.by ?? '',
       state: 'running', started_at: new Date().toISOString(), author: host.root.name,
@@ -331,14 +333,15 @@ function collectRuns(host: ApxHost, pieces: readonly DelegationRecord[]): void {
     if (run !== null) works.set(work, [...(works.get(work) ?? []), record]);
   }
   for (const [work, runs] of works) {
-    const into = host.doc.meta.background?.[work]?.into;
+    const into = host.compiled.meta.background?.[work]?.into;
     if (!into || runs.some(record => !SETTLED_STATES.includes(record.state))) continue;
     const block = host.variable(into);
     if (!block) continue;
     const result = (record: DelegationRecord) => { try { return JSON.parse(JSON.parse(record.result)); } catch { return record.result ? JSON.parse(record.result) : ''; } };
     const list = runs.map(record => (record.state === 'delivered' ? result(record) : { state: record.state === 'ended' ? 'ended without delivery' : record.state, ...(record.reason ? { reason: record.reason } : {}) }));
-    const slot = block.type ? (host.doc.slotsOf(block.type) ?? []).find(candidate => candidate.spec.kind === 'list') : undefined;
-    if (block.type && runs.some(record => record.state !== 'delivered')) {
+    const type = variableType(block);
+    const slot = type ? (slotsOf(host.compiled, type) ?? []).find(candidate => candidate.spec.kind === 'list') : undefined;
+    if (type && runs.some(record => record.state !== 'delivered')) {
       host.out(`# \`${into}\` not stored: not every run of ${work} delivered, and its template takes only results`);
       continue;
     }

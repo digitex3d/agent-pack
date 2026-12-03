@@ -6,8 +6,8 @@
  * lists every document it holds: its own (holder '') and each agent's.
  */
 import type { ApDocument } from '../apdoc/document.js';
-import type { ApBlock } from '../apdoc/block.js';
-import type { ApRef } from '../apdoc/types.js';
+import type { ApBlockData, ApRef } from '../apdoc/types.js';
+import { addressOf, allBlocks, resolveRef, type CompiledDocument } from './compiled.js';
 import { refName } from '../../adapters/md/phrases.js';
 
 /** One block, listed. */
@@ -50,23 +50,35 @@ export function uniqueRefs(data: unknown): ApRef[] {
   return [...found.values()];
 }
 
+/** A document to list: its JSON — its data — and its classes, which say where a policy or a skill holds. */
+export interface ListedDocument {
+  compiled: CompiledDocument;
+  doc: ApDocument;
+  holder: string;
+}
+
 /** One block as a listing entry. */
-function entryOf(doc: ApDocument, block: ApBlock, holder: string): ListingEntry {
+function entryOf({ compiled, doc, holder }: ListedDocument, block: ApBlockData): ListingEntry {
   // A block another document holds (a fellow agent) is named by the reference itself.
-  const uses = uniqueRefs(block.toJSON()).map(ref => doc.resolve(ref)?.name ?? refName(ref));
+  const references = uniqueRefs(block);
+  const uses = references.map(ref => resolveRef(compiled, ref)?.name ?? refName(ref));
+  const view = doc.block(addressOf(compiled, block));
   return {
     kind: block.kind, id: block.id, name: block.name, about: block.about ?? '', tags: block.tags,
-    scope: block.perimeter, uses, holder,
+    scope: view?.perimeter ?? null, uses, holder,
   };
 }
 
 /** Every block of the documents given — the same block held by several, once: by the first that holds it. */
-export function listingOf(docs: readonly { doc: ApDocument; holder: string }[], unit: Listing['unit']): Listing {
+export function listingOf(docs: readonly ListedDocument[], unit: Listing['unit']): Listing {
   const seen = new Set<string>();
-  const entries = docs.flatMap(({ doc, holder }) => doc.all().flatMap(block => {
-    if (seen.has(block.id)) return [];
-    seen.add(block.id);
-    return [entryOf(doc, block, holder)];
-  }));
+  const entries = docs.flatMap(listed => {
+    const blocks = allBlocks(listed.compiled);
+    return blocks.flatMap(block => {
+      if (seen.has(block.id)) return [];
+      seen.add(block.id);
+      return [entryOf(listed, block)];
+    });
+  });
   return { unit, entries };
 }

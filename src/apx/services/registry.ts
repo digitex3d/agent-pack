@@ -9,15 +9,17 @@ import { dimensionService } from './dimension.js';
 import { delegateService } from './delegate.js';
 import { pluginService } from './plugin.js';
 import type { ApxService } from '../service.js';
-import type { ApDocument } from '../../apdoc/document.js';
+import type { CompiledDocument } from '../compiled.js';
 
 export const APX_SERVICES: readonly ApxService[] = [storeService, dimensionService, delegateService];
 
 /** The services an agent's apx answers with: the builtin ones, then one per plugin whose blocks it holds. */
-export function servicesOf(doc: ApDocument): ApxService[] {
-  return [...APX_SERVICES, ...Object.values(doc.meta.plugins ?? {}).map(pluginService)];
+export function servicesOf(compiled: CompiledDocument): ApxService[] {
+  const plugins = Object.values(compiled.meta.plugins ?? {});
+  return [...APX_SERVICES, ...plugins.map(pluginService)];
 }
 
-export function serviceOf(kind: string, doc: ApDocument): ApxService | null {
-  return servicesOf(doc).find(service => service.kind === kind) ?? null;
+export function serviceOf(kind: string, compiled: CompiledDocument): ApxService | null {
+  const services = servicesOf(compiled);
+  return services.find(service => service.kind === kind) ?? null;
 }

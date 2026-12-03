@@ -8,7 +8,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { DimensionBlock, TemplateBlock } from '../../apdoc/blocks.js';
+import type { TemplateBlock } from '../../apdoc/blocks.js';
+import { blocksOfKind, dimensionGlobs, resolveRef, shapeOf, storeSlots, storeSpecOf, templateSlots } from '../compiled.js';
 import { formatIssues, slotSpecsOf, validateRecord } from '../../shapeSchema.js';
 import { relativeWithin } from '../../services/fs.js';
 import { matchesAnyGlob } from '../../services/glob.js';
@@ -30,19 +31,21 @@ const STALE = STORE_EXIT.stale;
 /** The dimensions, each with its store, its files and its cache at the project root. */
 async function dimensionsOf(host: ApxOutput & ApxContext): Promise<Dimension[]> {
   await installRecorded(host);
-  return (host.doc.byKind('dimension') as DimensionBlock[]).flatMap(block => {
-    const parts = dimensionParts(host.doc, block);
+  const blocks = blocksOfKind(host.compiled, 'dimension');
+  return blocks.flatMap(block => {
+    const parts = dimensionParts(host.compiled, block);
     if (!parts.store) return [];
     let store: OpenStore;
     try {
-      store = resolveStore(parts.store, host.projectRoot, 'dimension', { kind: 'cache', defhash: dimensionDefHash(block, parts) });
+      store = resolveStore(storeSpecOf(parts.store), host.projectRoot, 'dimension', { kind: 'cache', defhash: dimensionDefHash(block, parts) });
     } catch (error) {
       if (error instanceof StoreRefusal) return [];
       throw error;
     }
-    const template = parts.store.shape ? host.doc.resolve(parts.store.shape.ref) as TemplateBlock | null : null;
+    const shape = shapeOf(parts.store);
+    const template = shape ? resolveRef(host.compiled, shape.ref) : null;
     return [{
-      block, name: block.name, store: parts.store, template,
+      block, name: block.name, store: parts.store, template: template && templateSlots(template) ? host.view(template) as TemplateBlock : null,
       cmd: (op: string) => serviceCommand(host.cmd, 'dimension', op, block.id),
       cache: new DimensionCache(store, dimensionDefHash(block, parts)),
     }];
@@ -55,7 +58,8 @@ function fileArg(host: ApxOutput & ApxContext, dim: Dimension, op: string, arg: 
   if (!arg) return refuse(`${dim.name} ${op} needs a file — ${dim.cmd(op)} ${usage}`);
   const file = relativeWithin(dim.cache.root, resolve(arg));
   if (!file) return refuse(`\`${arg}\` lies outside the project — name a file under its root, ${dim.cache.root}`);
-  if (!matchesAnyGlob(file, dim.block.globs)) return refuse(`\`${file}\` is no file ${dim.name} covers — it covers: ${dim.block.globs.join(', ')}`);
+  const globs = dimensionGlobs(dim.block);
+  if (!matchesAnyGlob(file, globs)) return refuse(`\`${file}\` is no file ${dim.name} covers — it covers: ${globs.join(', ')}`);
   return file;
 }
 
@@ -99,7 +103,7 @@ function miss(host: ApxOutput & ApxContext, dim: Dimension, file: string, state:
 
 /** One instance as text: through its template's layout when the store has one, else its fields on a line. */
 function instanceText(dim: Dimension, instance: Record<string, unknown>): string {
-  return dim.template?.slots ? dim.template.instanceText(instance) : fieldsText(instance);
+  return dim.template ? dim.template.instanceText(instance) : fieldsText(instance);
 }
 
 /** A kept value as text: each instance, or `none`. */
@@ -119,7 +123,7 @@ function valueOf(dim: Dimension, text: string): { value: CacheEntry['value'] } |
   let parsed: unknown;
   try { parsed = JSON.parse(trimmed); } catch { return { error: 'the value is no JSON — write a JSON list of records, or none' }; }
   if (!Array.isArray(parsed) || parsed.length === 0) return { error: `the value is no list of records of \`${dim.store.name}\` — a list of one record at least, or none` };
-  const specs = slotSpecsOf(dim.store.slots);
+  const specs = slotSpecsOf(storeSlots(dim.store));
   for (const [index, item] of parsed.entries()) {
     const issues = validateRecord(item, specs);
     if (issues.length > 0) return { error: `record ${index + 1} is no record of \`${dim.store.name}\`: ${formatIssues(issues).replace(/\n/g, '; ')}` };
@@ -285,7 +289,8 @@ const OPS: Record<string, Op> = { read, write, find, q, next, mark, since, ls, w
 async function list(host: ApxOutput & ApxContext, dimensions: Dimension[]): Promise<number> {
   if (dimensions.length === 0) host.out('# this agent has no dimensions');
   for (const dimension of dimensions) {
-    host.out(`${dimension.block.id}  ${dimension.name}  ${dimension.cache.defhash}  — files: ${dimension.block.globs.join(', ')} — ${(await entriesOf(dimension)).summary}  — read: ${dimension.cmd('read')} <file>`);
+    const globs = dimensionGlobs(dimension.block);
+    host.out(`${dimension.block.id}  ${dimension.name}  ${dimension.cache.defhash}  — files: ${globs.join(', ')} — ${(await entriesOf(dimension)).summary}  — read: ${dimension.cmd('read')} <file>`);
   }
   return 0;
 }

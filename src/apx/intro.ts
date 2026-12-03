@@ -7,7 +7,7 @@
  * for every introduction: it is printed to an agent that missed one of its
  * questions, or that was asked none.
  */
-import type { ApDocument } from '../apdoc/document.js';
+import type { CompiledDocument } from './compiled.js';
 import { FORMULAS, type QuizQuestion } from '../formulas.js';
 import { CALL_TEMPLATE, callFraming } from './call.js';
 
@@ -26,8 +26,8 @@ export class Intro {
    * its text as compiled in; and how to call the apx — run as `cmd` — when the
    * document carries it, its framing line before the compiled template.
    */
-  static of(doc: ApDocument, names: readonly string[], cmd: string): Intro[] {
-    const texts = doc.mdSource?.intros ?? {};
+  static of(compiled: CompiledDocument, names: readonly string[], cmd: string): Intro[] {
+    const texts = compiled.meta.md?.intros ?? {};
     return names.flatMap(name => {
       if (name !== CALL_TEMPLATE) return [new Intro(name, texts[name] ?? '', quizOf(name))];
       const call = texts[CALL_TEMPLATE];

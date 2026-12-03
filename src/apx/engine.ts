@@ -18,8 +18,13 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import type { ApDocument } from '../apdoc/document.js';
 import type { ApBlock } from '../apdoc/block.js';
-import type { ApRef, ApNode, ApWhenNode, ApRunNode, ApDirectiveNode } from '../apdoc/types.js';
-import { KIND_STRATEGIES, type AgentBlock, type TeamBlock, type MainBlock, type VarBlock } from '../apdoc/blocks.js';
+import type { ApBlockData, ApRef, ApWhenNode, ApRunNode, ApDirectiveNode } from '../apdoc/types.js';
+import {
+  addressOf, agentStores, allBlocks, blockWithId, blocksOfKind, lensInOf, lensOutOf, mandateOf, membersOf, readCompiled, resolveRef, rolesOf, rootBlock,
+  sharedOf, teamOf, teamsOf, templateNamed, variableScope, variableType, type CompiledDocument,
+} from './compiled.js';
+import { slotResolver, slotsOf } from './slotSpecs.js';
+import { KIND_STRATEGIES } from '../apdoc/blocks.js';
 import { mdEnv, renderPreamble, renderEntry, renderMd } from '../../adapters/md/index.js';
 import { renderNodes, type MdEnv } from '../../adapters/md/toolkit.js';
 import { FORMULAS, fill } from '../formulas.js';
@@ -60,7 +65,7 @@ const ROUND_LIMIT = 7;
 const WORDS = FORMULAS.apx;
 
 /** The block kinds the engine tells apart, each by its name. */
-const KIND = { agent: 'agent', team: 'team', main: 'main', flow: 'flow', template: 'template', policy: 'policy', variable: 'var' } as const;
+const KIND = { agent: 'agent', team: 'team', main: 'main', flow: 'flow', template: 'template', policy: 'policy', procedure: 'procedure', dimension: 'dimension', variable: 'var' } as const;
 
 /** Where an executor's contract was written (`ApExecutorSpec.site`). */
 const SITE = { procedure: 'procedure' } as const;
@@ -210,10 +215,19 @@ export class ApxEngine {
   /** The md environment with references in the apx form. */
   private readonly env: MdEnv;
   /** The document's root: an agent, or a unit — a team, the main. */
-  readonly root: ApBlock;
+  readonly root: ApBlockData;
+  /** The root as its class: its text and its logic. */
+  private readonly rootView: ApBlock;
   /** The root when it is an agent — a unit has no role, mandate or team of its own. */
-  private readonly agent: AgentBlock | null;
+  private readonly agent: ApBlockData | null;
+  /** Each block of the document as its class, by id — the bridge from its data to its text and its logic. */
   private readonly byId = new Map<string, ApBlock>();
+
+  /** A block of the document as its class: what its text and its logic are asked of. */
+  view(block: ApBlockData): ApBlock {
+    return this.byId.get(block.id) as ApBlock;
+  }
+
   /** Every verb, by name — the table APX_VERBS lists. */
   private readonly verbs: Record<ApxVerb, (args: string[]) => number | Promise<number>> = {
     start: args => { this.announce(); return this.start(args); },
@@ -248,12 +262,15 @@ export class ApxEngine {
     private readonly judgeNamed: (name: string) => JudgePlugin = name => resolveJudge(name),
     /** In a unit's apx — the main's or a team's — the agent it runs: every command names it after the unit; null in an agent's own apx. */
     private readonly inUnit: string | null = null,
+    /** The compiled document's JSON, its data read through src/apx/compiled.ts — the document's own when none is given. */
+    readonly compiled: CompiledDocument = readCompiled(doc.asJson()),
   ) {
     this.cmd = inUnit === null ? runCommand(exe) : `${runCommand(exe)} ${inUnit}`;
-    this.env = mdEnv(doc, id => ` [${this.cmd} get ${id}]`, agent => (!agent || agent === doc.root()?.name ? this.cmd : this.sibling(agent)));
-    this.root = doc.root() as ApBlock;
-    this.agent = this.root.kind === KIND.agent ? (this.root as AgentBlock) : null;
+    this.root = rootBlock(compiled) as ApBlockData;
+    this.env = mdEnv(doc, id => ` [${this.cmd} get ${id}]`, agent => (!agent || agent === this.root.name ? this.cmd : this.sibling(agent)));
+    this.agent = this.root.kind === KIND.agent ? this.root : null;
     for (const block of doc.all()) this.byId.set(block.id, block);
+    this.rootView = this.view(this.root);
   }
 
   /** Whether the config's store drivers were installed in this run. */
@@ -284,7 +301,7 @@ export class ApxEngine {
     this.exempt = isOneOf(DASHBOARD_EXEMPT, verb) || args.some(arg => DATA_FLAGS.includes(arg));
     if (isOneOf(HELP_FLAGS, verb)) return this.help();
     if (Object.hasOwn(this.verbs, verb)) return this.verbs[verb as ApxVerb](args);
-    const service = serviceOf(verb, this.doc);
+    const service = serviceOf(verb, this.compiled);
     if (service) return service.serve(this, args[0], args.slice(1));
     if (verb === OLD_DELEGATE_KIND) return this.fail(2, this.phrase(WORDS.dispatch.renamed, { verb, args: args.join(' ') }).trimEnd());
     return this.refuse(2, WORDS.dispatch.unknownVerb, { verb });
@@ -299,7 +316,7 @@ export class ApxEngine {
    * the order printed — none when it showed nothing.
    */
   remind(envelope: ReceivedEnvelope | null): string[] {
-    const compiled = this.doc.meta.dashboard;
+    const compiled = this.compiled.meta.dashboard;
     const call = callTextOf(envelope);
     // A `start` clears what was shown, envelope or not: the agent reads its definition again.
     if (!compiled || (!call && !this.restarted)) return [];
@@ -313,14 +330,15 @@ export class ApxEngine {
 
   /** The session's part, then the dashboard's: what `remind` shows, and records. */
   private reminded(compiled: ApDashboard, call: CallText | null): string[] {
-    const session = Session.open(this.projectRoot, this.doc.meta.sessionEnv, this.root.name);
+    const session = Session.open(this.projectRoot, this.compiled.meta.sessionEnv, this.root.name);
     if (this.restarted) session.clear();
     if (call === null) {
       session.showed([], compiled.settings.recall);
       return [];
     }
     session.count();
-    const reminded = this.exempt ? null : Dashboard.of(compiled, id => this.byId.get(id), this.cmd, this.printed).show(call, key => session.ago(key));
+    const dashboard = this.exempt ? null : Dashboard.of(compiled, this, this.cmd, this.printed);
+    const reminded = dashboard ? dashboard.show(call, key => session.ago(key)) : null;
     for (const line of reminded?.lines ?? []) this.out(line);
     const shown = reminded?.shown ?? [];
     session.showed(shown, compiled.settings.recall);
@@ -331,15 +349,15 @@ export class ApxEngine {
 
   /** Who this apx is, told to the chat it runs in, if any — what `start` and `scope` serve. */
   private announce(): void {
-    announceIdentity(this.root.name, (this.root as ApBlock).kind);
+    announceIdentity(this.root.name, this.root.kind);
   }
 
   private start(args: string[]): number {
     this.restarted = true;
-    this.out(this.root.heading);
+    this.out(this.rootView.heading);
     const whole = renderMd(this.doc);
     if (whole.length <= this.budget.whole) {
-      for (const block of this.doc.all()) this.printed.add(block.id);
+      for (const block of allBlocks(this.compiled)) this.printed.add(block.id);
       this.say(WORDS.start.whole);
       return this.introduceCall(this.print(whole));
     }
@@ -375,55 +393,65 @@ export class ApxEngine {
    * its requests and answers take (and those they nest), and every block small
    * enough that reading it costs less than the call to fetch it.
    */
-  private opened(): ApBlock[] {
-    const always = new Set<ApBlock>();
-    const add = (block: ApBlock | null | undefined) => {
-      if (!block || always.has(block)) return;
-      always.add(block);
-      if (block.kind === KIND.template) for (const reference of uniqueRefs(block.toJSON())) add(this.doc.resolve(reference));
+  private opened(): ApBlockData[] {
+    const always = new Set<string>();
+    const add = (block: ApBlockData | null) => {
+      if (!block || always.has(block.id)) return;
+      always.add(block.id);
+      if (block.kind === KIND.template) for (const reference of uniqueRefs(block)) add(resolveRef(this.compiled, reference));
     };
-    for (const role of this.agent?.roles ?? []) add(this.doc.resolve(role));
-    this.doc.byKind('policy').forEach(add);
-    if (this.root.lensIn) add(this.doc.resolve(this.root.lensIn.ref));
-    if (this.agent?.lensOut) add(this.doc.resolve(this.agent.lensOut.ref));
+    for (const role of this.agent ? rolesOf(this.agent) : []) add(resolveRef(this.compiled, role));
+    for (const policy of blocksOfKind(this.compiled, KIND.policy)) add(policy);
+    const lensIn = lensInOf(this.root);
+    if (lensIn) add(resolveRef(this.compiled, lensIn.ref));
+    const lensOut = this.agent ? lensOutOf(this.agent) : null;
+    if (lensOut) add(resolveRef(this.compiled, lensOut.ref));
     // A variable is runtime state, served by `get <name>` — never opened.
-    return this.doc.all().filter(block => block !== this.root && block.kind !== KIND.variable && (always.has(block) || this.text(block).length <= this.budget.block));
+    const blocks = allBlocks(this.compiled);
+    return blocks.filter(block => block.id !== this.root.id && block.kind !== KIND.variable && (always.has(block.id) || this.text(block).length <= this.budget.block));
   }
 
   private scope(): number {
     const root = this.root;
-    this.out(root.heading);
+    this.out(this.rootView.heading);
     this.out(`you:  ${this.label(root)}  — your definition, complete`);
-    if (this.agent?.mandate) this.out(`mandate: ${this.agent.mandate}`);
+    const mandate = this.agent ? mandateOf(this.agent) : null;
+    if (mandate) this.out(`mandate: ${mandate}`);
     this.scopePerimeter();
-    const roles = (this.agent?.roles ?? []).map(reference => this.doc.resolve(reference)).filter((block): block is ApBlock => block !== null);
-    for (const role of roles) this.out(`role: ${role.inScope(this.cmd)}`);
+    const roleReferences = this.agent ? rolesOf(this.agent) : [];
+    const resolvedRoles = roleReferences.map(reference => resolveRef(this.compiled, reference));
+    const roles = resolvedRoles.filter((block): block is ApBlockData => block !== null);
+    for (const role of roles) this.out(`role: ${this.inScope(role)}`);
     // Its team, by reference: the team's block — its members, its routing — is the team's own document's.
-    if (this.agent?.team) this.out(`team: ${this.refLabel(this.agent.team)}`);
-    const policies = this.doc.byKind('policy');
+    const team = this.agent ? teamOf(this.agent) : null;
+    if (team) this.out(`team: ${this.refLabel(team)}`);
+    const policies = blocksOfKind(this.compiled, KIND.policy);
     if (policies.length > 0) {
       this.out('respect:');
-      for (const policy of policies) this.out(`  ${policy.inScope(this.cmd)}`);
+      for (const policy of policies) this.out(`  ${this.inScope(policy)}`);
     }
     this.scopeBehaviour([root, ...roles]);
     this.out('write to:');
-    const stores = this.doc.agentStores();
+    const stores = agentStores(this.compiled);
     if (stores.length === 0) this.say(WORDS.scope.noStores);
-    for (const store of stores) this.out(`  ${store.inScope(this.cmd)}`);
-    const dimensions = this.doc.byKind('dimension');
+    for (const store of stores) this.out(`  ${this.inScope(store)}`);
+    const dimensions = blocksOfKind(this.compiled, KIND.dimension);
     if (dimensions.length > 0) {
       this.say(WORDS.scope.dimensions);
-      for (const dimension of dimensions) this.out(`  ${dimension.inScope(this.cmd)}`);
+      for (const dimension of dimensions) this.out(`  ${this.inScope(dimension)}`);
     }
-    const variables = this.doc.byKind('var');
+    const variables = blocksOfKind(this.compiled, KIND.variable);
     if (variables.length > 0) {
       this.out(`variables:  — read: ${this.cmd} get <name>, store: ${this.cmd} set <name> -`);
-      for (const variable of variables) this.out(`  ${variable.inScope(this.cmd)}`);
+      for (const variable of variables) this.out(`  ${this.inScope(variable)}`);
     }
     this.scopeJudgedAndDelegated();
-    if (root.lensIn) this.say(WORDS.scope.requests, { shape: this.refLabel(root.lensIn.ref) });
-    if (this.agent?.lensOut) this.say(WORDS.scope.answer, { shape: this.refLabel(this.agent.lensOut.ref) });
-    const counts = this.groups(this.doc.all()).map(([kind, blocks]) => `${blocks.length} ${kind}`);
+    const lensIn = lensInOf(root);
+    if (lensIn) this.say(WORDS.scope.requests, { shape: this.refLabel(lensIn.ref) });
+    const lensOut = this.agent ? lensOutOf(this.agent) : null;
+    if (lensOut) this.say(WORDS.scope.answer, { shape: this.refLabel(lensOut.ref) });
+    const groups = this.groups(allBlocks(this.compiled));
+    const counts = groups.map(([kind, blocks]) => `${blocks.length} ${kind}`);
     this.out(`contains: ${counts.join(', ')}  — list them: ${this.cmd} ls`);
     return 0;
   }
@@ -442,11 +470,11 @@ export class ApxEngine {
   }
 
   /** Every WHEN and hook of the agent and of its roles — what it does, and when — and what it must remember. */
-  private scopeBehaviour(blocks: ApBlock[]): void {
-    const own = blocks.flatMap(block => block.toJSON().body as ApNode[]);
+  private scopeBehaviour(blocks: ApBlockData[]): void {
+    const own = blocks.flatMap(block => block.body);
     const whens = own.filter((node): node is ApWhenNode => node.type === NODE.when);
     if (whens.length > 0) {
-      this.out(`when:  — the steps: ${this.root.opening(this.cmd)}`);
+      this.out(`when:  — the steps: ${this.rootView.opening(this.cmd)}`);
       for (const when of whens) {
         const runs = when.body.filter((child): child is ApRunNode => child.type === NODE.run).map(run => this.refLabel(run.ref));
         this.out(`  WHEN ${when.condition}${runs.length ? `  -> ${runs.join(', ')}` : ''}${when.shape ? `  — as ${this.refLabel(when.shape.ref)}` : ''}`);
@@ -461,12 +489,12 @@ export class ApxEngine {
 
   /** The checked conditions a judge decides, and the delegates and programs that carry out the agent's contracts. */
   private scopeJudgedAndDelegated(): void {
-    const checks = Object.entries(this.doc.meta.checks ?? {});
+    const checks = Object.entries(this.compiled.meta.checks ?? {});
     if (checks.length > 0) {
       this.say(WORDS.scope.checks);
       for (const [id, check] of checks) this.out(`  ${id}  ${checkedKeyword(check.kind, check.level)}${check.level === 2 ? '  (sealed)' : `  — the question: ${this.cmd} get ${id}`}`);
     }
-    const executors = Object.entries(this.doc.meta.executors ?? {});
+    const executors = Object.entries(this.compiled.meta.executors ?? {});
     if (executors.length > 0) {
       this.say(WORDS.scope.executors);
       for (const [id, executor] of executors) {
@@ -487,12 +515,13 @@ export class ApxEngine {
       if (!match) return this.refuse(2, WORDS.ls.badFilter, { arg });
       terms.push({ key: match[1] as FilterKey, operator: match[2], value: match[3] });
     }
-    const hits = this.doc.all().filter(block => terms.every(term => matches(block, term)));
+    const blocks = allBlocks(this.compiled);
+    const hits = blocks.filter(block => terms.every(term => matches(block, term)));
     // One model, two renderings: the listing as JSON (the chat's launcher reads it), or as lines.
-    if (json) return this.print(JSON.stringify(listingOf([{ doc: this.doc, holder: this.inUnit ?? '' }], null)));
+    if (json) return this.print(JSON.stringify(listingOf([{ compiled: this.compiled, doc: this.doc, holder: this.inUnit ?? '' }], null)));
     for (const [kind, blocks] of this.groups(hits)) {
       this.out(`${kind} (${blocks.length})`);
-      if (!count) for (const block of blocks) this.out(`  ${block.listed()}`);
+      if (!count) for (const block of blocks) this.out(`  ${this.listed(block)}`);
     }
     this.out(`# ${countOf(hits.length, 'block', 'blocks')}${hits.length === 0 && terms.length > 0 ? ' match' : ''}`);
     return 0;
@@ -500,18 +529,19 @@ export class ApxEngine {
 
   private get(args: string[]): number {
     if (args[0] && !BLOCK_ID_RE.test(args[0])) return this.getVariable(args[0]);
-    const check = args[0] ? this.doc.meta.checks?.[args[0]] : undefined;
+    const check = args[0] ? this.compiled.meta.checks?.[args[0]] : undefined;
     if (check) return this.getCheck(args[0], check);
-    const executor = args[0] ? this.doc.meta.executors?.[args[0]] : undefined;
+    const executor = args[0] ? this.compiled.meta.executors?.[args[0]] : undefined;
     if (executor) return this.getExecutor(args[0], executor);
-    const trigger = args[0] ? this.doc.meta.dashboard?.reminders.find(reminder => reminder.key === args[0] && reminder.when !== undefined) : undefined;
+    const trigger = args[0] ? this.compiled.meta.dashboard?.reminders.find(reminder => reminder.key === args[0] && reminder.when !== undefined) : undefined;
     if (trigger) return this.getTrigger(trigger);
     const block = this.blockArg('get', args);
     if (!block) return this.lastCode;
     this.printed.add(block.id);
-    if (args[1] === ARGUMENT.json) return this.print(JSON.stringify(block.toJSON(), null, 1));
+    if (args[1] === ARGUMENT.json) return this.print(JSON.stringify(block, null, 1));
     this.print(this.text(block));
-    this.out(`# ${block.title}  ${block.id}  ${block.chars}ch${block.tagged}`);
+    const view = this.view(block);
+    this.out(`# ${view.title}  ${block.id}  ${block.chars}ch${view.tagged}`);
     this.links(block);
     return 0;
   }
@@ -538,11 +568,11 @@ export class ApxEngine {
     if (args.length === 0) return this.refuse(2, WORDS.find.needsText);
     const needle = args.join(' ').toLowerCase();
     let matched = 0;
-    for (const block of this.doc.all()) {
+    for (const block of allBlocks(this.compiled)) {
       const lines = this.text(block).split('\n').filter(line => line.toLowerCase().includes(needle));
       if (lines.length === 0) continue;
       matched++;
-      this.out(block.listed());
+      this.out(this.listed(block));
       for (const line of lines) this.out(`  > ${line.trim()}`);
     }
     this.out(`# ${countOf(matched, 'block', 'blocks')}${matched === 0 ? ' match' : ''}`);
@@ -559,7 +589,7 @@ export class ApxEngine {
     if (!block) return this.lastCode;
     if (block.kind !== KIND.flow) return this.refuse(2, WORDS.flow.notFlow, { id: block.id, kind: block.kind });
     const script = this.flowScript(block);
-    const run = this.doc.meta.flowRun;
+    const run = this.compiled.meta.flowRun;
     if (script && run) return this.print(fill(run, { script, steps: `${this.cmd} get ${block.id}` }));
     this.say(WORDS.flow.steps, { name: block.name });
     return this.print(this.text(block));
@@ -567,7 +597,7 @@ export class ApxEngine {
 
   /** A contract of this agent by id, or null after telling where its contracts are. */
   executorArg(verb: string, id: string | undefined): ApExecutorSpec | null {
-    const spec = id ? this.doc.meta.executors?.[id] : undefined;
+    const spec = id ? this.compiled.meta.executors?.[id] : undefined;
     if (!spec) this.lastCode = this.refuse(2, WORDS.executor.needsId, { verb });
     return spec ?? null;
   }
@@ -618,9 +648,12 @@ export class ApxEngine {
 
   /** The template a contract's answer is shaped as: its INTO variable's type, or its procedure's AS — null when none. */
   answerShape(spec: ApExecutorSpec): ApRef | null {
-    if (spec.output.into) return this.variable(spec.output.into)?.type ?? null;
-    const template = spec.output.template ? this.doc.byKind('template').find(block => block.name === spec.output.template) : undefined;
-    return template ? ({ id: template.id, target: template.address, kind: 'template' } as ApRef) : null;
+    if (spec.output.into) {
+      const variable = this.variable(spec.output.into);
+      return variable ? variableType(variable) : null;
+    }
+    const template = spec.output.template ? templateNamed(this.compiled, spec.output.template) : null;
+    return template ? ({ id: template.id, target: addressOf(this.compiled, template), kind: KIND.template } as ApRef) : null;
   }
 
   /**
@@ -654,7 +687,7 @@ export class ApxEngine {
   private recordExecution(id: string, spec: ApExecutorSpec, fingerprint: string, outcome: ExecutorRecord['outcome'], holds?: boolean): void {
     const session = this.openSession();
     if (typeof session === 'string') return;
-    const who = spec.executor === PROGRAM ? 'program' : spec.by ?? this.doc.meta.delegate ?? 'delegate';
+    const who = spec.executor === PROGRAM ? 'program' : spec.by ?? this.compiled.meta.delegate ?? 'delegate';
     session.executed({ exe: id, executor: spec.executor, who, fingerprint, outcome, ...(holds === undefined ? {} : { holds }), at: new Date().toISOString() });
   }
 
@@ -764,10 +797,12 @@ export class ApxEngine {
   private noProgramYet(id: string, spec: ApExecutorSpec, program: string): number {
     const again = `${this.cmd} run ${id}${spec.output.into && spec.site === SITE.procedure ? ` --into ${spec.output.into}` : ''}`;
     const previous = this.previousProgram(spec);
-    const writer = this.doc.byKind('procedure').find(block => block.name === WRITE_PROGRAM);
+    const procedures = blocksOfKind(this.compiled, KIND.procedure);
+    const writer = procedures.find(block => block.name === WRITE_PROGRAM);
+    const writerView = writer ? this.view(writer) : null;
     return this.fail(10, [
       `no program yet for ${id} — write it now, in ${programDir(program)}/ at the project root (beside .agent-pack/): manifest.json, the script, tests.json`,
-      writer ? `how: ${writer.opening(this.cmd)}` : `its contract: ${this.cmd} get ${id}`,
+      writerView ? `how: ${writerView.opening(this.cmd)}` : `its contract: ${this.cmd} get ${id}`,
       `manifest.json: {"version": 1, "timeout_ms": <n>${spec.lineage ? `, "lineage": "${spec.lineage}"` : ''}} — the script: script.<ext>, executable, JSON in on stdin, JSON out on stdout, exit 1 with the reason on stderr to refuse`,
       `tests.json: [{"why": "…", "input": {…}, "output": <the JSON it must answer>}, {"why": "…", "input": {…}, "exit": 1}] — a "why" starting with CHOICE: for each decision the block left open`,
       ...(previous ? [`its previous version is ${programDir(previous)}/ — start from it: version + 1, "previous": "${previous}", then delete that folder`] : []),
@@ -812,7 +847,7 @@ export class ApxEngine {
     const refused = (message: string): number => { answer(OUTCOME.closed, `# error: ${message}`); return 2; };
     const [id] = args;
     if (!id) return refused(this.phrase(WORDS.check.needsId));
-    const spec = this.doc.meta.checks?.[id];
+    const spec = this.compiled.meta.checks?.[id];
     if (!spec) return refused(this.phrase(WORDS.check.unknown, { id }));
     const config = this.build.checks;
     if (!config) return refused(WORDS.check.noJudge);
@@ -904,23 +939,25 @@ export class ApxEngine {
   contractIssues(json: string, template: ApRef, list?: { name: string; min: number }): string | null {
     let value: unknown;
     try { value = JSON.parse(json); } catch { return 'not valid JSON'; }
-    const slots = this.doc.slotsOf(template);
+    const slots = slotsOf(this.compiled, template);
     if (!slots) return null;
+    const resolver = slotResolver(this.compiled);
     const issues = list
-      ? validateRecord({ [list.name]: value }, [{ name: list.name, optional: false, spec: { kind: 'list', ref: refName(template), min: list.min } }], this.doc.slotResolver())
-      : validateRecord(value, slots, this.doc.slotResolver());
+      ? validateRecord({ [list.name]: value }, [{ name: list.name, optional: false, spec: { kind: 'list', ref: refName(template), min: list.min } }], resolver)
+      : validateRecord(value, slots, resolver);
     return issuesText(issues);
   }
 
   private version(): number {
     this.out(`# ${this.root.name}  ${this.root.id}`);
-    this.out(`# built ${this.build.builtAt} by agent-pack ${this.build.agentPackVersion}  hash ${this.build.hash}  ${this.doc.all().length} blocks`);
+    this.out(`# built ${this.build.builtAt} by agent-pack ${this.build.agentPackVersion}  hash ${this.build.hash}  ${allBlocks(this.compiled).length} blocks`);
     this.out(`# ${CREDIT}`);
     return 0;
   }
 
   private help(): number {
-    const rows: [string, string][] = [...HELP, ...servicesOf(this.doc).flatMap(service => service.operations.map(operation => [`${service.kind} ${operation.op} ${operation.args}`.trim(), operation.about] as [string, string]))];
+    const services = servicesOf(this.compiled);
+    const rows: [string, string][] = [...HELP, ...services.flatMap(service => service.operations.map(operation => [`${service.kind} ${operation.op} ${operation.args}`.trim(), operation.about] as [string, string]))];
     const width = Math.max(...rows.map(([command]) => command.length));
     for (const [verb, what] of rows) this.out(`${this.cmd} ${verb.padEnd(width)}  ${what}`);
     if (this.intros([CALL_TEMPLATE]).length > 0) this.out(callFraming(this.cmd));
@@ -929,7 +966,7 @@ export class ApxEngine {
 
   /** The introductions of `names` this document gives — a block kind's, and how to call this apx. */
   private intros(names: readonly string[]): Intro[] {
-    return Intro.of(this.doc, names, this.cmd);
+    return Intro.of(this.compiled, names, this.cmd);
   }
 
   /** After a start that asked no question on it and ended well, how to call this apx. Its exit, as given. */
@@ -953,40 +990,50 @@ export class ApxEngine {
     return this.text(this.root);
   }
 
-  private text(block: ApBlock): string {
+  private text(block: ApBlockData): string {
     // The root of an agent's document is its definition; a team — a unit's root, or a member's team — is its view.
-    if (block === this.root) return renderPreamble(this.doc, this.env);
-    if (block.kind === KIND.team || block.kind === KIND.main) return this.teamView(block as TeamBlock | MainBlock);
-    return renderEntry(block, 1, this.env);
+    if (block.id === this.root.id) return renderPreamble(this.doc, this.env);
+    if (block.kind === KIND.team || block.kind === KIND.main) return this.teamView(block);
+    return renderEntry(this.view(block), 1, this.env);
   }
 
   /** A unit — a team, or the main: members with the command that reaches each, the main's teams, routing, a team's shared block. */
-  private teamView(team: TeamBlock | MainBlock): string {
+  private teamView(team: ApBlockData): string {
     const section = (title: string, rows: string[]): string[] => (rows.length > 0 ? [`${title}:`, ...rows.map(row => `  ${row}`)] : []);
     const memberRow = (memberRef: ApRef): string => {
       const label = this.refLabel(memberRef);
       return this.doc.reach(memberRef)?.described(label) ?? label;
     };
+    const shared = team.kind === KIND.team ? sharedOf(team) : null;
+    const view = this.view(team);
+    const members = membersOf(team);
+    const teams = team.kind === KIND.main ? teamsOf(team) : [];
     return `${[
-      team.heading,
-      ...section('members', team.members.map(memberRow)),
-      ...section('teams', team.kind === KIND.main ? team.teams.map(teamRef => this.refLabel(teamRef)) : []),
+      view.heading,
+      ...section('members', members.map(memberRow)),
+      ...section('teams', teams.map(teamRef => this.refLabel(teamRef))),
       ...section('routing', renderNodes(this.env, team.body)),
-      ...(team.kind === KIND.team && team.shared ? [`shared: ${team.shared}`] : []),
+      ...(shared ? [`shared: ${shared}`] : []),
     ].join('\n')}\n`;
   }
 
   /** `uses:` and `used by:` of a block, each with its command. */
-  private links(block: ApBlock): void {
+  private links(block: ApBlockData): void {
     // Every policy in the document binds the agent — imported, not referenced by a line.
-    const policies = block === this.root ? this.doc.byKind('policy') : [];
-    const uses = [...uniqueRefs(block.toJSON()).map(reference => this.refLabel(reference)), ...policies.map(policy => this.label(policy))];
+    const isRoot = block.id === this.root.id;
+    const policies = isRoot ? blocksOfKind(this.compiled, KIND.policy) : [];
+    const references = uniqueRefs(block);
+    const uses = [...references.map(reference => this.refLabel(reference)), ...policies.map(policy => this.label(policy))];
     this.out('uses:');
     if (uses.length === 0) this.out('  (nothing)');
     for (const use of uses) this.out(`  ${use}`);
     this.out('used by:');
-    const users = this.doc.all().filter(candidate => candidate !== block && (
-      uniqueRefs(candidate.toJSON()).some(reference => reference.target === block.address) || (block.kind === KIND.policy && candidate === this.root)));
+    const address = addressOf(this.compiled, block);
+    const blocks = allBlocks(this.compiled);
+    const users = blocks.filter(candidate => {
+      const candidateReferences = uniqueRefs(candidate);
+      return candidate.id !== block.id && (candidateReferences.some(reference => reference.target === address) || (block.kind === KIND.policy && candidate.id === this.root.id));
+    });
     if (users.length === 0) this.say(WORDS.lookup.nothingInside);
     for (const user of users) this.out(`  ${this.label(user)}`);
   }
@@ -994,13 +1041,26 @@ export class ApxEngine {
   // ---------------------------------------------------------------- helpers
 
   /** `kind name  [command]` — how a block reads in the engine's views. */
-  private label(block: ApBlock): string {
-    return block.cited(this.cmd);
+  private label(block: ApBlockData): string {
+    const view = this.view(block);
+    return view.cited(this.cmd);
+  }
+
+  /** Its line in the agent's scope view. */
+  private inScope(block: ApBlockData): string {
+    const view = this.view(block);
+    return view.inScope(this.cmd);
+  }
+
+  /** Its line in a catalog. */
+  private listed(block: ApBlockData): string {
+    const view = this.view(block);
+    return view.listed();
   }
 
   /** A reference as a label: here → its block; a fellow agent → its own executable; a team → its apx, whose start prints its routing and flows. */
   private refLabel(reference: ApRef): string {
-    const block = this.doc.resolve(reference);
+    const block = resolveRef(this.compiled, reference);
     if (block) return this.label(block);
     const name = refName(reference);
     if (reference.kind === KIND.agent) return `agent ${name}  [${this.sibling(name)} scope]`;
@@ -1015,13 +1075,13 @@ export class ApxEngine {
   }
 
   /** Blocks grouped by kind, in reading order. */
-  private groups(blocks: ApBlock[]): [string, ApBlock[]][] {
+  private groups(blocks: ApBlockData[]): [string, ApBlockData[]][] {
     const kinds = [...new Set(blocks.map(block => block.kind))].sort((left, right) => kindRank(left) - kindRank(right));
     return kinds.map(kind => [kind, blocks.filter(block => block.kind === kind)]);
   }
 
   /** The compiled script of this version of a flow — or null. */
-  private flowScript(flow: ApBlock): string | null {
+  private flowScript(flow: ApBlockData): string | null {
     const stem = flowScriptStem(flow.id, flow.contentHash);
     return this.findIn(FLOWS_DIR, file => file.startsWith(`${stem}.`));
   }
@@ -1036,8 +1096,10 @@ export class ApxEngine {
 
   /** The quiz: the questions on the kinds the agent still reads on demand, in reading order — an opened block needs no quiz — then on calling this apx. */
   private quiz(): Quiz {
-    const opened = new Set(this.opened());
-    const pending = this.doc.all().filter(block => block !== this.root && !opened.has(block));
+    const openedBlocks = this.opened();
+    const opened = new Set(openedBlocks.map(block => block.id));
+    const blocks = allBlocks(this.compiled);
+    const pending = blocks.filter(block => block.id !== this.root.id && !opened.has(block.id));
     if (pending.length === 0) return new Quiz([], this.cmd);
     const kinds = this.groups([this.root, ...pending]).map(([kind]) => kind);
     return new Quiz(this.intros([...kinds, CALL_TEMPLATE]), this.cmd);
@@ -1045,16 +1107,17 @@ export class ApxEngine {
 
   /** The block named by a verb's id argument, or null after printing the error. */
   lastCode = 0;
-  private blockArg(verb: string, args: string[]): ApBlock | null {
+  private blockArg(verb: string, args: string[]): ApBlockData | null {
     const id = args[0];
     if (!id) {
       this.lastCode = this.refuse(2, WORDS.lookup.needsId, { verb, id: this.root.id });
       return null;
     }
-    const block = this.byId.get(id);
+    const block = blockWithId(this.compiled, id);
     if (block) return block;
-    const team = this.doc.byKind('team')[0] as TeamBlock | undefined;
-    const fellow = team?.members.find(member => member.id === id && !this.doc.resolve(member));
+    const [team] = blocksOfKind(this.compiled, KIND.team);
+    const members = team ? membersOf(team) : [];
+    const fellow = members.find(member => member.id === id && !resolveRef(this.compiled, member));
     this.lastCode = fellow
       ? this.refuse(1, WORDS.lookup.fellow, { id, sibling: this.sibling(addressName(fellow.target)) })
       : this.notFound(id);
@@ -1106,7 +1169,7 @@ export class ApxEngine {
   private getVariable(name: string): number {
     // A variable's view ends with its value, data a program may read: the dashboard never follows it.
     this.exempt = true;
-    const constant = constantOf(this.doc.mdSource?.vars, name);
+    const constant = constantOf(this.compiled.meta.md?.vars, name);
     if (constant !== undefined) {
       this.say(WORDS.variables.constant, { name, value: constant });
       return 0;
@@ -1116,12 +1179,17 @@ export class ApxEngine {
     const variables = this.sessionVars();
     if (!variables) return this.lastCode;
     let stored: string | null;
-    try { stored = variables.read(name, block.scope); } catch (error) { return this.fail(2, `reading ${name}: ${reasonOf(error)}`); }
+    try { stored = variables.read(name, variableScope(block)); } catch (error) { return this.fail(2, `reading ${name}: ${reasonOf(error)}`); }
     this.print(this.text(block));
-    this.out(`# ${block.title}  ${block.id}`);
+    const view = this.view(block);
+    this.out(`# ${view.title}  ${block.id}`);
     this.links(block);
     this.out('read by:');
-    const readers = this.doc.all().filter(candidate => readsOf(JSON.stringify(candidate.body)).some(read => read.name === name && !read.field));
+    const blocks = allBlocks(this.compiled);
+    const readers = blocks.filter(candidate => {
+      const reads = readsOf(JSON.stringify(candidate.body));
+      return reads.some(read => read.name === name && !read.field);
+    });
     if (readers.length === 0) this.say(WORDS.lookup.nothingInside);
     for (const reader of readers) this.out(`  ${this.label(reader)}`);
     if (stored === null) {
@@ -1143,7 +1211,7 @@ export class ApxEngine {
     if (!name || rest.length === 0) {
       return this.refuse(2, WORDS.variables.setNeeds);
     }
-    if (constantOf(this.doc.mdSource?.vars, name) !== undefined) {
+    if (constantOf(this.compiled.meta.md?.vars, name) !== undefined) {
       return this.refuse(1, WORDS.variables.setConstant, { name });
     }
     const block = this.variable(name);
@@ -1152,8 +1220,9 @@ export class ApxEngine {
     const failed = this.storeVariable(block, value);
     if (failed) {
       // A typed value refused: the shape it takes, spelled out, so the next try is the right one.
-      const slots = block.type ? this.doc.slotsOf(block.type) : null;
-      if (slots && failed.code === 2) this.out(`# the JSON \`${refName(block.type!)}\` takes: ${JSON.stringify(jsonExample(slots, this.doc.slotResolver()))}`);
+      const type = variableType(block);
+      const slots = type ? slotsOf(this.compiled, type) : null;
+      if (type && slots && failed.code === 2) this.out(`# the JSON \`${refName(type)}\` takes: ${JSON.stringify(jsonExample(slots, slotResolver(this.compiled)))}`);
       return this.refuse(failed.code, WORDS.variables.setRefused, { reason: failed.reason });
     }
     this.say(WORDS.variables.setDone, { name });
@@ -1165,16 +1234,17 @@ export class ApxEngine {
    * (compiled into this agent) accepts. Null once stored; else why not, and the
    * exit code to fail with — `set`, and an answer or a run stored `INTO` it.
    */
-  storeVariable(block: VarBlock, value: string): { code: number; reason: string } | null {
-    const type = block.type ? refName(block.type) : '';
-    if (block.type) {
-      if (!this.doc.slotsOf(block.type)) return { code: 1, reason: notCompiled(block.name, type) };
-      const issues = this.contractIssues(value, block.type);
+  storeVariable(block: ApBlockData, value: string): { code: number; reason: string } | null {
+    const typeRef = variableType(block);
+    const type = typeRef ? refName(typeRef) : '';
+    if (typeRef) {
+      if (!slotsOf(this.compiled, typeRef)) return { code: 1, reason: notCompiled(block.name, type) };
+      const issues = this.contractIssues(value, typeRef);
       if (issues) return { code: 2, reason: `the value is not shaped as \`${type}\`: ${issues}` };
     }
     const session = this.openSession();
     if (typeof session === 'string') return { code: 2, reason: session };
-    try { session.write(block.name, block.scope, { value, type, by: this.root.name }); } catch (error) { return { code: 2, reason: `storing ${block.name}: ${reasonOf(error)}` }; }
+    try { session.write(block.name, variableScope(block), { value, type, by: this.root.name }); } catch (error) { return { code: 2, reason: `storing ${block.name}: ${reasonOf(error)}` }; }
     return null;
   }
 
@@ -1183,7 +1253,7 @@ export class ApxEngine {
     const values: NamedValue[] = [];
     for (const name of names) {
       const block = this.variable(name);
-      const value = block ? session.read(name, block.scope) : null;
+      const value = block ? session.read(name, variableScope(block)) : null;
       if (value === null || value.trim() === '') return { empty: name };
       values.push({ name, value });
     }
@@ -1191,8 +1261,9 @@ export class ApxEngine {
   }
 
   /** A variable of this agent, by name. */
-  variable(name: string): VarBlock | null {
-    return (this.doc.byKind('var') as VarBlock[]).find(variable => variable.name === name) ?? null;
+  variable(name: string): ApBlockData | null {
+    const variables = blocksOfKind(this.compiled, KIND.variable);
+    return variables.find(variable => variable.name === name) ?? null;
   }
 
   /**
@@ -1219,7 +1290,7 @@ export class ApxEngine {
 
   /** The session id the harness gives — or why there is none (the same rule the variables follow). */
   sessionIdOrReason(needs: string = WORDS.contract.needs): { id: string } | { reason: string } {
-    const sessionEnv = this.doc.meta.sessionEnv ?? '';
+    const sessionEnv = this.compiled.meta.sessionEnv ?? '';
     const session = harnessSession(sessionEnv);
     if ('id' in session) return session;
     return { reason: fill(WORDS.variables[session.missing], { needs, env: sessionEnv }) };
@@ -1244,7 +1315,7 @@ interface FilterTerm { key: FilterKey; operator: string; value: string }
 type FilterKey = typeof FILTER_KEY[keyof typeof FILTER_KEY];
 
 /** Whether a block satisfies one filter. */
-function matches(block: ApBlock, { key, operator, value }: FilterTerm): boolean {
+function matches(block: ApBlockData, { key, operator, value }: FilterTerm): boolean {
   const exact = operator === '=';
   if (key === FILTER_KEY.tag) {
     const tag = value.replace(/^#/, '');   // written `#security` in the source, stored bare
@@ -1255,7 +1326,7 @@ function matches(block: ApBlock, { key, operator, value }: FilterTerm): boolean 
 }
 
 /** The text of a block a filter reads: its kind, its name, or what it is about. */
-function fieldOf(block: ApBlock, key: FilterKey): string {
+function fieldOf(block: ApBlockData, key: FilterKey): string {
   switch (key) {
     case FILTER_KEY.kind: return block.kind;
     case FILTER_KEY.name: return block.name;

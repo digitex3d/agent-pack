@@ -26,10 +26,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { nameFreeContent, sha256Hex } from '../apdoc/ids.js';
-import type { ApBlock } from '../apdoc/block.js';
-import type { DimensionBlock, StoreBlock } from '../apdoc/blocks.js';
-import type { ApDocument } from '../apdoc/document.js';
-import type { ApSlot } from '../apdoc/types.js';
+import type { ApBlockData, ApSlot } from '../apdoc/types.js';
+import { blocksOfKind, dimensionEachRef, dimensionStore, resolveRef, type CompiledDocument } from './compiled.js';
 import { matchesAnyGlob } from '../services/glob.js';
 import { readJsonFile, relativeWithin, namesMatching, writeFileAtomic } from '../services/fs.js';
 import type { Collection, Doc, Filter } from '../storeDrivers/types.js';
@@ -114,8 +112,8 @@ export class StaleWrite extends Error {}
 
 /** The blocks a dimension's definition takes in: its store, the template EACH names. */
 export interface DimensionParts {
-  store: StoreBlock | null;
-  each: ApBlock | null;
+  store: ApBlockData | null;
+  each: ApBlockData | null;
 }
 
 /**
@@ -123,22 +121,25 @@ export interface DimensionParts {
  * template EACH names — each without its name (ids.ts nameFreeContent), with
  * the engine's salt. Eight hex digits.
  */
-export function dimensionDefHash(dim: DimensionBlock, parts: DimensionParts): string {
-  const content = [dim, parts.store, parts.each].map(block => (block ? nameFreeContent(block.toJSON()) : null));
+export function dimensionDefHash(dim: ApBlockData, parts: DimensionParts): string {
+  const content = [dim, parts.store, parts.each].map(block => (block ? nameFreeContent(block) : null));
   return sha256Hex(JSON.stringify([DIMENSION_SALT, ...content])).slice(0, DEFHASH_LENGTH);
 }
 
 /** The parts of a dimension, as the document resolves them. */
-export function dimensionParts(doc: ApDocument, dim: DimensionBlock): DimensionParts {
+export function dimensionParts(compiled: CompiledDocument, dim: ApBlockData): DimensionParts {
+  const store = dimensionStore(dim);
+  const each = dimensionEachRef(dim);
   return {
-    store: dim.store ? doc.resolve(dim.store) as StoreBlock | null : null,
-    each: dim.eachRef ? doc.resolve(dim.eachRef) : null,
+    store: store ? resolveRef(compiled, store) : null,
+    each: each ? resolveRef(compiled, each) : null,
   };
 }
 
 /** The defhash of each dimension of a compiled document — the cache stores its agent reads. */
-export function documentDefHashes(doc: ApDocument): string[] {
-  return (doc.byKind('dimension') as DimensionBlock[]).map(dim => dimensionDefHash(dim, dimensionParts(doc, dim)));
+export function documentDefHashes(compiled: CompiledDocument): string[] {
+  const dimensions = blocksOfKind(compiled, 'dimension');
+  return dimensions.map(dim => dimensionDefHash(dim, dimensionParts(compiled, dim)));
 }
 
 /** A file's fingerprint: its lines with line endings, trailing whitespace and blank lines left out. */

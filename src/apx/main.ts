@@ -26,6 +26,7 @@ import { JSON_FLAG } from './verbs.js';
 import { readEnvelope, takeEnvelope } from './call.js';
 import { CallLog } from './callLog.js';
 import { projectRootOf } from './paths.js';
+import { readCompiled, rootBlock, type CompiledDocument } from './compiled.js';
 
 /** The data lines a compiled binary carries — undefined when this engine heads an `.apx` file. */
 declare const __APX_PACK: string | undefined;
@@ -87,30 +88,40 @@ function storeOf(from: Pack): (id: string) => ApBlock | null {
 }
 
 const documents = new WeakMap<ApxPayload, ApDocument>();
+const compiledDocuments = new WeakMap<ApxPayload, CompiledDocument>();
 
-/** A payload's document, parsed once however many times it is asked for. */
-function documentOf(payload: ApxPayload): ApDocument {
-  const known = documents.get(payload);
+/** A payload's document in one form, parsed once however many times it is asked for. */
+function parsedOnce<T>(parsed: WeakMap<ApxPayload, T>, payload: ApxPayload, parse: (text: string) => T): T {
+  const known = parsed.get(payload);
   if (known) return known;
-  const parsed = ApDocument.fromJson(payload.document);
-  documents.set(payload, parsed);
-  return parsed;
+  const fresh = parse(payload.document);
+  parsed.set(payload, fresh);
+  return fresh;
+}
+
+/** A payload's document as its classes — its text and its logic. */
+function documentOf(payload: ApxPayload): ApDocument {
+  return parsedOnce(documents, payload, text => ApDocument.fromJson(text));
+}
+
+/** A payload's compiled JSON — its data. */
+function compiledOf(payload: ApxPayload): CompiledDocument {
+  return parsedOnce(compiledDocuments, payload, readCompiled);
 }
 
 /** Who serves the call: the agent that answers it, from the document it is served from — the one place the log is told. */
-function servedBy(agent: string, from: ApxPayload | null): ApDocument | null {
-  const doc = from ? documentOf(from) : null;
-  log.servedBy(agent, doc);
-  return doc;
+function servedBy(agent: string, from: ApxPayload | null): void {
+  log.servedBy(agent, from ? compiledOf(from) : null);
 }
 
 /** Serve one agent: the one this apx is, or — `inUnit` — the one a unit's first word names. */
 function serve(payload: ApxPayload, inUnit: string | null, args: string[]): void {
   const doc = documentOf(payload);
-  servedBy(inUnit ?? doc.root()?.name ?? '', payload);
+  const compiled = compiledOf(payload);
+  servedBy(inUnit ?? rootBlock(compiled)?.name ?? '', payload);
   // One id, one block: a block the document only refers to — a member, a team — is read from the pack's store.
   if (pack) doc.readsFrom(storeOf(pack));
-  const engine = new ApxEngine(doc, payload.build, exe, out, undefined, undefined, inUnit);
+  const engine = new ApxEngine(doc, payload.build, exe, out, undefined, undefined, inUnit, compiled);
   // The dashboard comes last, after the command's answer.
   void Promise.resolve(engine.run(args)).then(code => { process.exitCode = code; log.showed(engine.remind(envelope)); });
 }
@@ -128,9 +139,10 @@ if (unit !== null && pack !== null && argv[0] === LS_VERB && argv[1] === JSON_FL
   servedByUnit(unit.name);
   const store = storeOf(pack);
   const docs = heldNames(pack).map(holder => {
-    const doc = ApDocument.fromJson(packPayload(pack, holder).document);
+    const payload = packPayload(pack, holder);
+    const doc = ApDocument.fromJson(payload.document);
     doc.readsFrom(store);
-    return { doc, holder };
+    return { compiled: compiledOf(payload), doc, holder };
   });
   out(JSON.stringify(listingOf(docs, { kind: unit.kind, name: unit.name })));
 } else if (pack === null) serve(parsePayload(text ?? ''), null, argv);

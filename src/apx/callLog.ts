@@ -11,7 +11,7 @@
  */
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ApDocument } from '../apdoc/document.js';
+import type { CompiledDocument } from './compiled.js';
 import type { ReceivedEnvelope } from './call.js';
 import { CALL_LOG_FILE, LOG_DIR } from './paths.js';
 import { harnessSession } from './session.js';
@@ -46,9 +46,9 @@ export class CallLog {
   }
 
   /** Who serves the call, from which document — the session variable it names. */
-  servedBy(agent: string, doc: ApDocument | null): void {
+  servedBy(agent: string, compiled: CompiledDocument | null): void {
     this.agent = agent;
-    this.sessionEnv = doc?.meta.sessionEnv;
+    this.sessionEnv = compiled?.meta.sessionEnv;
   }
 
   /** The keys of the blocks the dashboard showed after the answer, in the order printed — none when it showed nothing. */

@@ -20,6 +20,7 @@ import { teamSource } from './helpers/team.mjs';
 
 const { bundleAgentObject } = await import('../dist/src/compiler/index.js');
 const { documentDefHashes, fingerprint } = await import('../dist/src/apx/dimensions.js');
+const { readCompiled } = await import('../dist/src/apx/compiled.js');
 const { globRegExp } = await import('../dist/src/services/glob.js');
 const { lintFile } = await import('../dist/src/lint.js');
 
@@ -221,7 +222,7 @@ try {
         `DIMENSION ${name}:`, '    ABOUT  what each function does', `    FOR    ${glob}`, `    EACH   ${each}`, `    STORE  ${store}`, `    MUST   ${rule}`, '',
       ].join('\n'));
       const c = await bundleAgentObject({ agentName: 'h', agentFile: file, agentDir: root, projectRoot: root, libraryRoot: lib, libraryRoots: [lib], bundleConfig: { runtime: false } });
-      return documentDefHashes(c.structure)[0];
+      return documentDefHashes(readCompiled(c.structure.asJson()))[0];
     };
     const base = await hashOf('pseudocode', 'steps');
     assert.match(base, /^[0-9a-f]{8}$/);
@@ -309,7 +310,7 @@ try {
       agentName: 'coder', agentFile: join(proj, 'agents', 'standalone', 'coder.ap'), agentDir: join(proj, 'agents', 'standalone'), projectRoot: proj,
       libraryRoot: join(proj, 'library'), libraryRoots: [join(proj, 'library')], libraries: { '@main': join(proj, 'library') }, bundleConfig: { runtime: false },
     });
-    const [defhash] = documentDefHashes(compiled.structure);
+    const [defhash] = documentDefHashes(readCompiled(compiled.structure.asJson()));
     has(dims.out, `${DIM}  pseudocode  ${defhash}  — files: src/**/*.py — 0 entries`, `read: ${CMD('read')} <file>`);
     const claude = readFileSync(join(proj, '.claude', 'agents', 'coder.md'), 'utf-8');
     assert.ok(claude.includes('coder.apx'), 'the harness file points at the apx that serves the dimensions');

@@ -18,6 +18,7 @@ import { discoverAgentsByWalk } from '../agentDiscovery.js';
 import { standaloneDir, teamNamesUnder } from '../services/teamMetadata.js';
 import { openJudgeRun, finishJudgeRun, type JudgeRun } from '../judge/phase.js';
 import { documentDefHashes, removeStaleCaches } from '../apx/dimensions.js';
+import { readCompiled } from '../apx/compiled.js';
 import { reporter, useReporter, plainReporter } from '../report.js';
 import { prettyReporter } from '../../reporters/pretty/index.js';
 import { banner } from '../../reporters/pretty/logo.js';
@@ -223,7 +224,7 @@ export async function bundleAllOnce(
         const { bundle, files } = await bundleAndEmit(agent.name, config, adapter, ctx, { judge });
         keepFirstDocument(agentDocuments, agent.name, bundle.structure);
         for (const spec of Object.values(bundle.structure?.meta.executors ?? {})) if (spec.program) programIds.add(spec.program);
-        if (bundle.structure) for (const hash of documentDefHashes(bundle.structure)) defhashes.add(hash);
+        if (bundle.structure) for (const hash of documentDefHashes(readCompiled(bundle.structure.asJson()))) defhashes.add(hash);
         const meta = bundle.structure?.meta;
         if (bundle.structure && (bundle.structure.perimeter() || meta?.background || meta?.marks)) guarded = true;
         const delegate = bundle.structure?.meta.delegate;

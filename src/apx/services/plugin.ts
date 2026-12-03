@@ -15,7 +15,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { PluginBlock } from '../../apdoc/blocks.js';
+import { blocksOfKind, pluginFields } from '../compiled.js';
 import { STATE_DIR } from '../paths.js';
 import { inputUsage, recordIssues, recordOfArgs, type PluginSpec } from '../../plugins.js';
 import { serviceCommand, type ApxContext, type ApxOutput, type ApxService, type ApxSession } from '../service.js';
@@ -34,10 +34,13 @@ export function pluginService(spec: PluginSpec): ApxService {
 }
 
 async function serve(host: ApxOutput & ApxContext & ApxSession, spec: PluginSpec, op: string | undefined, args: string[]): Promise<number> {
-  const blocks = host.doc.byKind(spec.name) as PluginBlock[];
+  const blocks = blocksOfKind(host.compiled, spec.name);
   const operations = spec.operations.map(operationSpec => operationSpec.op).join('|');
   if (!op) {
-    for (const pluginBlock of blocks) host.out(pluginBlock.listed());
+    for (const pluginBlock of blocks) {
+      const view = host.view(pluginBlock);
+      host.out(view.listed());
+    }
     return 0;
   }
   const operation = spec.operations.find(candidate => candidate.op === op);
@@ -76,7 +79,7 @@ async function serve(host: ApxOutput & ApxContext & ApxSession, spec: PluginSpec
   let result: Result;
   try {
     const mod = await import(pathToFileURL(spec.service).href) as Record<string, Operation>;
-    result = await mod[op]({ block: { id: block.id, name: block.name, about: block.about, ...block.fields }, input: read.record, state, out: line => host.out(line) });
+    result = await mod[op]({ block: { id: block.id, name: block.name, about: block.about, ...pluginFields(block) }, input: read.record, state, out: line => host.out(line) });
   } catch (error) {
     if (error instanceof Refusal) return host.fail(1, error.message);
     return host.fail(1, `${spec.name} ${op} failed: ${error instanceof Error ? error.message : error} — nothing of its state was written`);

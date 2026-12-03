@@ -31,6 +31,8 @@ import { constantOf, readsOf } from '../vars.js';
 import { NODE, countOf, emptyVariable, notCompiled, reasonOf, type ApxContext, type ApxOutput, type ApxSession, type NamedValue } from './service.js';
 import { type PerimeterGlobs } from '../primitives.js';
 import { matchesAnyGlob, literalGlob } from '../services/glob.js';
+import { addressOf, blocksOfKind, bodyNodes, templateNamed } from './compiled.js';
+import { slotResolver, slotsOf } from './slotSpecs.js';
 
 /** What the apx says, by area (src/config/formulas.json). */
 const WORDS = FORMULAS.apx;
@@ -246,7 +248,7 @@ export class ContractWork {
 
   /** A MARK of this agent's flows by id — or null after saying why. */
   private markArg(id: string | undefined, usage: string): IdentifiedMark | null {
-    const mark = id ? this.host.doc.meta.marks?.[id] : undefined;
+    const mark = id ? this.host.compiled.meta.marks?.[id] : undefined;
     if (!id || !MARK_ID_RE.test(id) || !mark) {
       const problem = id ? fill(WORDS.contract.markUnknown, { id }) : WORDS.contract.markMissing;
       this.host.lastCode = this.host.refuse(2, WORDS.contract.markProblem, { problem, usage });
@@ -265,15 +267,17 @@ export class ContractWork {
 
   /** The template a MARK's spec is shaped as, as a reference — null when this agent was compiled without it. */
   private specRef(mark: ApMark): ApRef | null {
-    const template = this.host.doc.byKind('template').find(block => block.name === mark.spec);
-    return template ? { id: template.id, target: template.address, kind: 'template' } : null;
+    const template = templateNamed(this.host.compiled, mark.spec);
+    return template ? { id: template.id, target: addressOf(this.host.compiled, template), kind: 'template' } : null;
   }
 
   /** The globs a domain of this document writes — what a MARK's WITHIN lets its contracts write beyond their zones. */
   private domainGlobs(name: string | null): string[] {
-    const domain = name ? (this.host.doc.byKind('domain') as DomainBlock[]).find(block => block.name === name) : undefined;
+    const domains = blocksOfKind(this.host.compiled, 'domain');
+    const domain = name ? domains.find(block => block.name === name) : undefined;
     if (!domain) return [];
-    const side = domain.side('WRITES');
+    const view = this.host.view(domain) as DomainBlock;
+    const side = view.side('WRITES');
     return [...side.globs, ...[...side.within, ...Object.keys(side.uncertain)].map(literalGlob)];
   }
 
@@ -305,8 +309,8 @@ export class ContractWork {
     const text = readFileSync(0, 'utf-8').trim();
     const issues = this.host.contractIssues(text, specTemplate);
     if (issues) {
-      const slots = this.host.doc.slotsOf(specTemplate);
-      const example = slots ? fill(WORDS.contract.specExample, { example: JSON.stringify(jsonExample(slots, this.host.doc.slotResolver())) }) : '';
+      const slots = slotsOf(this.host.compiled, specTemplate);
+      const example = slots ? fill(WORDS.contract.specExample, { example: JSON.stringify(jsonExample(slots, slotResolver(this.host.compiled))) }) : '';
       return this.host.refuse(6, WORDS.contract.specBreaks, { spec: mark.spec, issues, example });
     }
     const spec = JSON.stringify(JSON.parse(text));
@@ -367,7 +371,7 @@ export class ContractWork {
     }
     const other = splitHarness(by);
     if (!other) return { by, agent: by, elsewhere: null };
-    const invocation = this.host.doc.meta.harnesses?.[other.harness];
+    const invocation = this.host.compiled.meta.harnesses?.[other.harness];
     if (!invocation) {
       this.host.lastCode = this.host.refuse(2, WORDS.contract.recipeMissing, { harness: other.harness, name: this.host.root.name, list: mark.list, by });
       return null;
@@ -612,7 +616,7 @@ export class ContractWork {
 
   /** The files carried into the copy of a piece on another harness — its agent's definition — never delivered back. */
   private carriedOf(record: DelegationRecord): Set<string> {
-    const invocation = record.harness ? this.host.doc.meta.harnesses?.[record.harness] : undefined;
+    const invocation = record.harness ? this.host.compiled.meta.harnesses?.[record.harness] : undefined;
     return new Set((invocation?.carry ?? []).map(pattern => pattern.replace(/\{agent\}/g, record.assignee)));
   }
 
@@ -630,8 +634,8 @@ export class ContractWork {
    * command is the caller's to run: nothing is launched here.
    */
   launch(record: DelegationRecord): number {
-    const work = this.host.doc.meta.background?.[pieceOf(record.dlg).work];
-    const invocation = work?.harness ? this.host.doc.meta.harnesses?.[work.harness] : undefined;
+    const work = this.host.compiled.meta.background?.[pieceOf(record.dlg).work];
+    const invocation = work?.harness ? this.host.compiled.meta.harnesses?.[work.harness] : undefined;
     if (!work?.harness || !invocation) return this.host.refuse(2, WORDS.elsewhere.noRecipe, { id: record.dlg, name: this.host.root.name });
     const agent = work.by ?? '';
     const unnamed = unnamedAgent(invocation, agent, work.harness);
@@ -645,7 +649,7 @@ export class ContractWork {
     const prompt = [
       work.task,
       ...(handed.values.length ? ['', 'What you are handed:', '```json', JSON.stringify(Object.fromEntries(handed.values.map(entry => [entry.name, entry.value])), null, 2), '```'] : []),
-      ...(shape ? ['', `Answer with JSON shaped as \`${refName(shape)}\`, like: ${JSON.stringify(jsonExample(this.host.doc.slotsOf(shape)!, this.host.doc.slotResolver()))}`] : []),
+      ...(shape ? ['', `Answer with JSON shaped as \`${refName(shape)}\`, like: ${JSON.stringify(jsonExample(slotsOf(this.host.compiled, shape)!, slotResolver(this.host.compiled)))}`] : []),
     ];
     const command = this.openElsewhere(contracts, record.dlg, invocation, agent, ['**'], prompt, shape);
     if (!contracts.table.transition(record.dlg, STATE.running, STATE.running, { harness: work.harness })) return this.host.refuse(4, WORDS.contract.changedDelegate, { id: record.dlg });
@@ -659,11 +663,11 @@ export class ContractWork {
   private handedValues(task: string): { values: NamedValue[] } | { empty: string } {
     const names = [...new Set(readsOf(task).map(reference => reference.name))];
     const constants = names.flatMap(name => {
-      const constant = constantOf(this.host.doc.mdSource?.vars, name);
+      const constant = constantOf(this.host.compiled.meta.md?.vars, name);
       return constant === undefined ? [] : [{ name, value: constant }];
     });
     const variables = this.host.sessionVars();
-    const read = variables ? this.host.readVariables(variables, names.filter(name => constantOf(this.host.doc.mdSource?.vars, name) === undefined)) : { values: [] };
+    const read = variables ? this.host.readVariables(variables, names.filter(name => constantOf(this.host.compiled.meta.md?.vars, name) === undefined)) : { values: [] };
     return 'empty' in read ? read : { values: [...constants, ...read.values] };
   }
 
@@ -706,8 +710,8 @@ export class ContractWork {
       '', 'Work only in this folder: it is your own copy of the project. Your last message is your answer.',
     ].join('\n');
     writeFileSync(files.prompt, `${prompt}\n`);
-    const slots = shape ? this.host.doc.slotsOf(shape) : null;
-    if (shape && invocation.shape && slots) writeFileSync(files.schema, JSON.stringify(jsonSchemaOf(slots, this.host.doc.slotResolver()), null, 2));
+    const slots = shape ? slotsOf(this.host.compiled, shape) : null;
+    if (shape && invocation.shape && slots) writeFileSync(files.schema, JSON.stringify(jsonSchemaOf(slots, slotResolver(this.host.compiled)), null, 2));
     const flag = shape && invocation.shape && slots ? invocation.shape.replace(/\{schema\}/g, files.schema) : '';
     const model = this.modelOf(invocation, agent);
     const modelFlag = model ? invocation.model!.replace(/\{model\}/g, model) : '';
@@ -717,10 +721,10 @@ export class ContractWork {
 
   /** The AS of a delegation to another harness, as a reference — null when it has none, or its template was not compiled in. */
   private elsewhereShape(pieceId: string): ApRef | null {
-    const work = this.host.doc.meta.background?.[pieceOf(pieceId).work];
+    const work = this.host.compiled.meta.background?.[pieceOf(pieceId).work];
     if (!work) return null;
-    for (const { node } of this.host.doc.nodes()) {
-      if (node.type === NODE.directive && node.work === pieceOf(pieceId).work && node.as) return this.host.doc.slotsOf(node.as.ref) ? node.as.ref : null;
+    for (const { node } of bodyNodes(this.host.compiled)) {
+      if (node.type === NODE.directive && node.work === pieceOf(pieceId).work && node.as) return slotsOf(this.host.compiled, node.as.ref) ? node.as.ref : null;
     }
     return null;
   }

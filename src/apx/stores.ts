@@ -14,7 +14,6 @@
  * translates the operations.
  */
 import { extname, join } from 'node:path';
-import type { StoreBlock } from '../apdoc/blocks.js';
 import type { ApSlot } from '../apdoc/types.js';
 import { formatIssues, slotSpecsOf, validateRecord } from '../shapeSchema.js';
 import { filtersOn } from '../storeDrivers/filters.js';
@@ -22,6 +21,7 @@ import { installDriver, storeDriverNames, storeDriverOf, type DriverEntry } from
 import type { Collection, Doc, DriverCapability, Filter, MaybePromise, StoreDecl, StoreDriver, StoreLifetime, StoreRef } from '../storeDrivers/types.js';
 import { CACHE_DIR, STATE_DIR } from './paths.js';
 import type { ApxContext } from './service.js';
+import { agentStores, storeSpecOf } from './compiled.js';
 
 /**
  * What a store declares, wherever it is declared: a `STORE` block is one
@@ -104,7 +104,8 @@ function placeOf(spec: StoreSpec, agent: string, place: StorePlace, own: string)
 /** The agent's stores, each with its driver and its data's place. */
 export async function storesOf(host: ApxContext): Promise<OpenStore[]> {
   await installRecorded(host);
-  return (host.doc.agentStores() as StoreBlock[]).map(block => resolveStore(block, host.projectRoot, host.root.name, { kind: 'agent' }));
+  const stores = agentStores(host.compiled);
+  return stores.map(store => resolveStore(storeSpecOf(store), host.projectRoot, host.root.name, { kind: 'agent' }));
 }
 
 /** Refuse an operation the store's driver does not keep. */

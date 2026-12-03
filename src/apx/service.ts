@@ -12,9 +12,9 @@
  * of the engine is `ApxHost`: the document, the output, the shared checks.
  */
 import type { ApDocument } from '../apdoc/document.js';
-import type { VarBlock } from '../apdoc/blocks.js';
 import type { ApBlock } from '../apdoc/block.js';
-import type { ApRef } from '../apdoc/types.js';
+import type { ApBlockData, ApRef } from '../apdoc/types.js';
+import type { CompiledDocument } from './compiled.js';
 import type { ApxBuild } from './engine.js';
 import type { SessionVars, ExecutorRecord } from './sessionVars.js';
 import type { ApExecutorSpec } from '../executor.js';
@@ -57,12 +57,17 @@ export interface ApxOutput {
 
 /** What the apx serves: the compiled document, how it was built, and where it lives. */
 export interface ApxContext {
+  /** The compiled document's classes — its text and its logic. */
   readonly doc: ApDocument;
+  /** The compiled document's JSON — its data, read through src/apx/compiled.ts. */
+  readonly compiled: CompiledDocument;
   readonly build: ApxBuild;
   /** The path the harness invoked the apx by. */
   readonly exe: string;
   /** The document's root — an agent, or a unit: its name is who the apx serves. */
-  readonly root: ApBlock;
+  readonly root: ApBlockData;
+  /** A block of the document as its class: what its text and its logic are asked of. */
+  view(block: ApBlockData): ApBlock;
   /** The project root the apx lives in. */
   readonly projectRoot: string;
 }
@@ -76,8 +81,8 @@ export interface ApxSession {
   sessionVars(): SessionVars | null;
   /** The values this session holds for `names` — or the first one that is empty. */
   readVariables(session: SessionVars, names: string[]): { values: NamedValue[] } | { empty: string };
-  variable(name: string): VarBlock | null;
-  storeVariable(block: VarBlock, value: string): { code: number; reason: string } | null;
+  variable(name: string): ApBlockData | null;
+  storeVariable(block: ApBlockData, value: string): { code: number; reason: string } | null;
   /** A JSON text checked against a template's slots — the issues, or null. */
   contractIssues(json: string, template: ApRef, list?: { name: string; min: number }): string | null;
 }

@@ -19,7 +19,8 @@
 import { FORMULAS, fill } from '../formulas.js';
 import { isRecord } from '../guards.js';
 import { openIndex, type AffinityIndex } from '../affinity/index.js';
-import type { ApBlock } from '../apdoc/block.js';
+import type { ApxContext } from './service.js';
+import { blockWithId } from './compiled.js';
 import type { DashboardConfig } from '../config.js';
 import type { ApDashboard, ApReminder } from '../dashboard.js';
 import type { ReceivedEnvelope } from './call.js';
@@ -100,11 +101,12 @@ export class Dashboard {
    * Left out: a reminder whose block the document lacks, and one the call's
    * own answer printed — by its key, or its block printed whole (`printed`).
    */
-  static of(compiled: ApDashboard, blockOf: (id: string) => ApBlock | undefined, command: string, printed: ReadonlySet<string>): Dashboard {
+  static of(compiled: ApDashboard, host: Pick<ApxContext, 'compiled' | 'view'>, command: string, printed: ReadonlySet<string>): Dashboard {
     const reminders = compiled.reminders.flatMap(reminder => {
-      const block = blockOf(reminder.block);
+      const block = blockWithId(host.compiled, reminder.block);
       if (!block || printed.has(reminder.key) || printed.has(reminder.block)) return [];
-      if (reminder.when === undefined) return [{ ...reminder, title: block.described(block.name, ' '), command: block.opening(command) }];
+      const view = host.view(block);
+      if (reminder.when === undefined) return [{ ...reminder, title: view.described(block.name, ' '), command: view.opening(command) }];
       return [{ ...reminder, title: triggerTitle(reminder.when), command: fill(WORDS.triggerCommand, { command, key: reminder.key }) }];
     });
     return new Dashboard(compiled.settings, reminders, affinityOf(compiled.index));
