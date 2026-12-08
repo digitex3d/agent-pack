@@ -27,7 +27,7 @@ import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { nameFreeContent, sha256Hex } from '../apdoc/ids.js';
 import type { ApBlockData, ApSlot } from '../apdoc/types.js';
-import { blocksOfKind, dimensionEachRef, dimensionStore, resolveRef, type CompiledDocument } from './compiled.js';
+import type { CompiledDocument } from './compiled.js';
 import { matchesAnyGlob } from '../services/glob.js';
 import { readJsonFile, relativeWithin, namesMatching, writeFileAtomic } from '../services/fs.js';
 import type { Collection, Doc, Filter } from '../storeDrivers/types.js';
@@ -60,6 +60,9 @@ const CLAIM_MS = 1_800_000;
 
 /** The hex digits of a defhash. */
 const DEFHASH_LENGTH = 8;
+
+/** The field a record of a dimension's store names its file in. */
+export const FILE_FIELD = '_file';
 
 /** The record kinds of a dimension's store. */
 const FILE = 'file';
@@ -119,27 +122,18 @@ export interface DimensionParts {
 /**
  * The defhash of a dimension: its content and its parts' — its store, the
  * template EACH names — each without its name (ids.ts nameFreeContent), with
- * the engine's salt. Eight hex digits.
+ * the engine's salt. Eight hex digits. Worked out by the compiler on the
+ * blocks' canonical shapes (src/apdoc/document.ts), read by the apx from the
+ * compiled document's `meta.defhashes`.
  */
-export function dimensionDefHash(dim: ApBlockData, parts: DimensionParts): string {
-  const content = [dim, parts.store, parts.each].map(block => (block ? nameFreeContent(block) : null));
+export function dimensionDefHash(dimension: ApBlockData, parts: DimensionParts): string {
+  const content = [dimension, parts.store, parts.each].map(block => (block ? nameFreeContent(block) : null));
   return sha256Hex(JSON.stringify([DIMENSION_SALT, ...content])).slice(0, DEFHASH_LENGTH);
-}
-
-/** The parts of a dimension, as the document resolves them. */
-export function dimensionParts(compiled: CompiledDocument, dim: ApBlockData): DimensionParts {
-  const store = dimensionStore(dim);
-  const each = dimensionEachRef(dim);
-  return {
-    store: store ? resolveRef(compiled, store) : null,
-    each: each ? resolveRef(compiled, each) : null,
-  };
 }
 
 /** The defhash of each dimension of a compiled document — the cache stores its agent reads. */
 export function documentDefHashes(compiled: CompiledDocument): string[] {
-  const dimensions = blocksOfKind(compiled, 'dimension');
-  return dimensions.map(dim => dimensionDefHash(dim, dimensionParts(compiled, dim)));
+  return Object.values(compiled.meta.defhashes);
 }
 
 /** A file's fingerprint: its lines with line endings, trailing whitespace and blank lines left out. */
@@ -229,7 +223,7 @@ export class DimensionCache {
   }
 
   private async unitsOf(file: string): Promise<Doc[]> {
-    return await (await this.open()).find([eq('_kind', UNIT), eq('_file', file)]);
+    return await (await this.open()).find([eq('_kind', UNIT), eq(FILE_FIELD, file)]);
   }
 
   /** The entry of a file — null when none is kept, or one is being written for the first time. */

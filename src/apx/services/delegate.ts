@@ -20,12 +20,13 @@ import { readFileSync } from 'node:fs';
 import { FORMULAS, fill } from '../../formulas.js';
 import { refName } from '../../../adapters/md/phrases.js';
 import { jsonExample } from '../../shapeSchema.js';
+import { SLOT_KIND } from '../../apdoc/types.js';
 import { sha256Hex } from '../../apdoc/ids.js';
 import { parseDuration, DURATION_FORM } from '../../delegation.js';
-import { DelegationTable, DELEGATION_ID_RE, CONTRACT_ID_RE, MARK_ID_RE, SETTLED_STATES, pieceRecord, pieceOf, runsOf, answerFlag, type DelegationRecord, type DelegationState } from '../delegations.js';
+import { DelegationTable, DELEGATION_ID_RE, CONTRACT_ID_RE, MARK_ID_RE, SETTLED_STATES, STATE, pieceRecord, pieceOf, runsOf, answerFlag, type DelegationRecord, type DelegationState } from '../delegations.js';
 import { countOf, type ApxHost, type ApxService } from '../service.js';
 import { variableType } from '../compiled.js';
-import { slotResolver, slotsOf } from '../slotSpecs.js';
+import { slotResolver, slotsOf } from '../compiled.js';
 
 /** The service's old name: what it says to whoever still calls it. */
 export const OLD_DELEGATE_KIND = 'ask';
@@ -170,17 +171,18 @@ type RegistryOp = (host: ApxHost, table: DelegationTable, args: string[]) => num
 const REGISTRY_OPS: Record<string, RegistryOp> = {
   start(host, table, [id]) {
     if (id && CONTRACT_ID_RE.test(id)) return host.fail(2, `a contract starts with the rest of its list — ${host.cmd} contract start <mrk-id> --by <agent>`);
-    if (!known(host, id, 'start <dlg-id>')) return host.lastCode;
-    const work = host.compiled.meta.background![pieceOf(id!).work];
+    const piece = known(host, id, 'start <dlg-id>');
+    const work = piece ? host.compiled.meta.background?.[pieceOf(piece).work] : undefined;
+    if (!piece || !work) return host.lastCode;
     const fresh = pieceRecord({
-      dlg: id!, flow: work.flow, step: work.step, into: work.into ?? '', assignee: work.by ?? '',
+      dlg: piece, flow: work.flow, step: work.step, into: work.into ?? '', assignee: work.by ?? '',
       state: 'running', started_at: new Date().toISOString(), author: host.root.name,
       perimeter: host.contracts.workPerimeter(work.within ?? [], work.by ?? ''),
     });
-    const prior = table.get(id!);
+    const prior = table.get(piece);
     // A loop starts the same piece on every round: only a piece still running cannot start again.
     if (prior?.state === 'running') return host.fail(1, `${id} is still running — wait for it first: ${host.cmd} wait ${id}`);
-    if (prior) table.set(id!, fresh);
+    if (prior) table.set(piece, fresh);
     else table.add(fresh);
     // Another harness: its copy, its prompt and the command to launch it (D66) — the caller runs the command.
     if (work.harness) return host.contracts.launch(fresh);
@@ -340,8 +342,8 @@ function collectRuns(host: ApxHost, pieces: readonly DelegationRecord[]): void {
     const result = (record: DelegationRecord) => { try { return JSON.parse(JSON.parse(record.result)); } catch { return record.result ? JSON.parse(record.result) : ''; } };
     const list = runs.map(record => (record.state === 'delivered' ? result(record) : { state: record.state === 'ended' ? 'ended without delivery' : record.state, ...(record.reason ? { reason: record.reason } : {}) }));
     const type = variableType(block);
-    const slot = type ? (slotsOf(host.compiled, type) ?? []).find(candidate => candidate.spec.kind === 'list') : undefined;
-    if (type && runs.some(record => record.state !== 'delivered')) {
+    const slot = type ? (slotsOf(host.compiled, type) ?? []).find(candidate => candidate.spec.kind === SLOT_KIND.list) : undefined;
+    if (type && runs.some(record => record.state !== STATE.delivered)) {
       host.out(`# \`${into}\` not stored: not every run of ${work} delivered, and its template takes only results`);
       continue;
     }

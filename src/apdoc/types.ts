@@ -291,14 +291,17 @@ export type ApNode =
   | ApStepNode
   | ApEachNode;
 
+/** The kinds of a slot's type, each by its name — written once: ApSlotType and the validator's SlotTypeSpec (src/shapeSchema.ts) take theirs from here. */
+export const SLOT_KIND = { text: 'text', number: 'number', enum: 'enum', shape: 'shape', list: 'list', any: 'any' } as const;
+
 /** Machine-resolved slot type (mirror of shapeSchema's SlotTypeSpec, JSON-safe). */
 export type ApSlotType =
-  | { kind: 'text'; minWords?: number; maxWords?: number; regex?: string }
-  | { kind: 'number'; min?: number; max?: number }
-  | { kind: 'enum'; values: string[] }
-  | { kind: 'shape'; ref: ApRef }
-  | { kind: 'list'; ref: ApRef; min?: number; max?: number }
-  | { kind: 'any'; raw: string };
+  | { kind: typeof SLOT_KIND.text; minWords?: number; maxWords?: number; regex?: string }
+  | { kind: typeof SLOT_KIND.number; min?: number; max?: number }
+  | { kind: typeof SLOT_KIND.enum; values: string[] }
+  | { kind: typeof SLOT_KIND.shape; ref: ApRef }
+  | { kind: typeof SLOT_KIND.list; ref: ApRef; min?: number; max?: number }
+  | { kind: typeof SLOT_KIND.any; raw: string };
 
 /** One template slot: resolved type + nested rules as plain directives. */
 /**
@@ -469,5 +472,17 @@ export interface ApDocumentMeta {
   dashboard?: ApDashboard;
   /** Md-projection metadata — present when the document renders prose. */
   md?: ApMdMeta;
+}
+
+/**
+ * What the compiler works out of a document's blocks and writes beside its
+ * meta (`ApDocument.asJson`) — always present in a compiled document, so the
+ * apx reads it instead of working it out again.
+ */
+export interface ApDerivedMeta {
+  /** The addresses of the stores the agent itself works in — every store but one only a dimension's `STORE` names, unless an `IN` names it too. */
+  agentStores: string[];
+  /** Each dimension's defhash, by its id — the name of its cache (src/apx/dimensions.ts), worked out on its blocks' canonical shapes. */
+  defhashes: Record<string, string>;
 }
 

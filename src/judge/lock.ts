@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { JudgeCheck, JudgeQuestion } from './types.js';
 import { sha256Hex } from '../apdoc/ids.js';
+import { JSON_INDENT } from '../services/fs.js';
 
 /** A human decision: a probability on one check of one line text. */
 export interface Decision {
@@ -114,6 +115,6 @@ export class JudgeLock {
       decisions: Object.fromEntries(keys.map(key => [key, this.data.decisions[key]])),
     };
     mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, `${JSON.stringify(out, null, 2)}\n`, 'utf-8');
+    writeFileSync(this.path, `${JSON.stringify(out, null, JSON_INDENT)}\n`, 'utf-8');
   }
 }

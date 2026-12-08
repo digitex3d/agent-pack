@@ -15,12 +15,13 @@
  */
 import { extname, join } from 'node:path';
 import type { ApSlot } from '../apdoc/types.js';
-import { formatIssues, slotSpecsOf, validateRecord } from '../shapeSchema.js';
+import { formatIssues, optionalSpecs, validateRecord, type SlotSpec } from '../shapeSchema.js';
 import { filtersOn } from '../storeDrivers/filters.js';
 import { installDriver, storeDriverNames, storeDriverOf, type DriverEntry } from '../storeDrivers/registry.js';
 import type { Collection, Doc, DriverCapability, Filter, MaybePromise, StoreDecl, StoreDriver, StoreLifetime, StoreRef } from '../storeDrivers/types.js';
 import { CACHE_DIR, STATE_DIR } from './paths.js';
-import type { ApxContext } from './service.js';
+import { FORMULAS, fill } from '../formulas.js';
+import { EXIT, type ApxContext } from './service.js';
 import { agentStores, storeSpecOf } from './compiled.js';
 
 /**
@@ -32,9 +33,12 @@ export interface StoreSpec {
   name: string;
   about: string | null;
   slots: ApSlot[];
+  /** Its slots as the validator checks them. */
+  slotSpecs: SlotSpec[];
   /** The slot named by `KEY`, or null: records are then reached by id. */
-  storeKey: string | null;
-  storeDriver: string;
+  key: string | null;
+  /** The `DRIVER` that keeps it. */
+  driver: string;
   lasts: StoreLifetime;
 }
 
@@ -55,8 +59,8 @@ export interface OpenStore {
   ref: StoreRef;
 }
 
-/** The exit codes of the store service: nothing found, wrong usage, a stale belief. */
-export const STORE_EXIT = { missing: 1, usage: 2, stale: 4 };
+/** The exit codes of the store service: the apx's own (nothing found, wrong usage), and a stale belief. */
+export const STORE_EXIT = { ...EXIT, stale: 4 };
 
 /** Why a store operation did not go through — the exit code and the message the agent reads. */
 export class StoreRefusal extends Error {
@@ -81,12 +85,15 @@ export function installRecorded(host: ApxContext): Promise<void> {
  * installed.
  */
 export function resolveStore(spec: StoreSpec, root: string, agent: string, place: StorePlace): OpenStore {
-  const driver = storeDriverOf(spec.storeDriver);
-  if (!driver) throw new StoreRefusal(STORE_EXIT.usage, `store ${spec.name}: no driver "${spec.storeDriver}" (installed: ${storeDriverNames().join(', ')}) — run agent-pack bundle all`);
+  const driver = storeDriverOf(spec.driver);
+  if (!driver) {
+    const installed = storeDriverNames();
+    throw new StoreRefusal(STORE_EXIT.usage, fill(FORMULAS.apx.store.noDriver, { name: spec.name, driver: spec.driver, installed: installed.join(', ') }));
+  }
   // The cache reaches a record by its own `_key` and outlives the session, whatever the STORE says.
   const decl: StoreDecl = place.kind === 'cache'
     ? { agent, name: spec.name, about: spec.about, key: '_key', lasts: 'project', slots: spec.slots }
-    : { agent, name: spec.name, about: spec.about, key: spec.storeKey, lasts: spec.lasts, slots: spec.slots };
+    : { agent, name: spec.name, about: spec.about, key: spec.key, lasts: spec.lasts, slots: spec.slots };
   const [location, collection] = placeOf(spec, agent, place, driver.location(decl));
   return { spec, driver, ref: { ...decl, root, path: join(root, location), collection } };
 }
@@ -140,7 +147,8 @@ export function fieldsOf(store: OpenStore, args: readonly string[]): Doc {
 
 /** A write checked against the store's slots: a whole record for `put`, some fields for `set`. */
 export function checkWrite(store: OpenStore, doc: Doc, whole: boolean): void {
-  const issues = validateRecord(doc, slotSpecsOf(store.spec.slots, !whole));
+  const specs = whole ? store.spec.slotSpecs : optionalSpecs(store.spec.slotSpecs);
+  const issues = validateRecord(doc, specs);
   if (issues.length > 0) throw new StoreRefusal(STORE_EXIT.usage, `${store.spec.name}: ${formatIssues(issues).replace(/\n/g, '; ')} — nothing was written`);
 }
 

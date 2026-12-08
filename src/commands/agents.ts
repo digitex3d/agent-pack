@@ -9,6 +9,7 @@ import { standaloneDir } from '../services/teamMetadata.js';
 import { parseNamespace } from '../namespace.js';
 import { printUsage } from './usage.js';
 import { JSON_FLAG } from '../apx/verbs.js';
+import { JSON_INDENT } from '../services/fs.js';
 
 /**
  * CLI command: `agent-pack agents list` — enumerate every discoverable agent,
@@ -146,7 +147,7 @@ export async function agents(args: string[]): Promise<void> {
   const rows = collectRows(config).filter(row => !domain || row.domain === domain);
 
   if (json) {
-    console.log(JSON.stringify(rows, null, 2));
+    console.log(JSON.stringify(rows, null, JSON_INDENT));
     return;
   }
   if (rows.length === 0) {

@@ -112,6 +112,10 @@ export interface Formulas {
     guard: { needs: Text; pathNeeded: Text; blocked: Text; writesNothing: Text; outsideOwn: Text; inCopy: Text; outsidePerimeter: Text; carrying: Text; inProgress: Text };
     elsewhere: { noAnswer: Text; noRecipe: Text; unfilled: Text; run: Text; model: Text; modelDefault: Text; notRunning: Text; deliversInto: Text; leftOut: Text; outsidePerimeter: Text };
     registry: { answer: Text };
+    /** The store service's own words (src/apx/stores.ts, src/apx/services/store.ts). */
+    store: { needsKey: Text; noDriver: Text };
+    /** The dimension service's own words (src/apx/services/dimension.ts). */
+    dimension: { notCovered: Text };
   };
   document: {
     ref: Text; heading: Text; entry: Text; about: Text;

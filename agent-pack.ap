@@ -22,14 +22,7 @@ POLICY security:
     ALWAYS  fail closed when a permission check is ambiguous
     NEVER   commit credentials, .env files or private keys
 
-POLICY raw-access:
-    ABOUT    who may access raw/
-    APPLIES  universal
-
-    NEVER  access raw/, unless you are the wiki-curator agent
-
 MAIN:
     ABOUT   always-on rules for agent-pack core development
     VERSION 0.1.0
     TEAMS   feature-delivery
-    MEMBER  wiki-curator

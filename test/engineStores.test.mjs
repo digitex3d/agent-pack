@@ -55,13 +55,13 @@ try {
   assert.deepEqual(spec.slots.map(s => [s.name, s.type.kind, s.optional]), [['dlg', 'text', false], ['state', 'enum', false], ['reason', 'text', true]]);
 
   // --- the same resolution places a dimension's cache and an agent's store ---
-  const storeSpec = { id: 'sto-1', name: 'notes', about: null, slots: [], storeKey: 'topic', storeDriver: 'files', lasts: 'project' };
+  const storeSpec = { id: 'sto-1', name: 'notes', about: null, slots: [], slotSpecs: [], key: 'topic', driver: 'files', lasts: 'project' };
   assert.equal(resolveStore(storeSpec, tmp, 'pm', { kind: 'agent' }).ref.path, join(tmp, 'stores', 'pm', 'notes.json'));
   const cache = resolveStore(storeSpec, tmp, 'dimension', { kind: 'cache', defhash: 'abcd1234' });
   assert.equal(cache.ref.path, join(tmp, '.agent-pack', 'cache', 'abcd1234.json'));
   assert.equal(cache.ref.key, '_key', 'the cache reaches a record by its own key');
   assert.equal(cache.ref.lasts, 'project');
-  assert.throws(() => resolveStore({ ...storeSpec, storeDriver: 'mongo' }, tmp, 'pm', { kind: 'agent' }), /no driver "mongo"/);
+  assert.throws(() => resolveStore({ ...storeSpec, driver: 'mongo' }, tmp, 'pm', { kind: 'agent' }), /no driver "mongo"/);
   assert.ok((await open(cache)).put, 'opened through the API');
 
   // --- one way: nothing in src/apx but stores.ts looks a driver up or opens one ---

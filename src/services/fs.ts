@@ -9,6 +9,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+/** The indentation of a JSON file written to be read by people. */
+export const JSON_INDENT = 2;
+
 /**
  * Every file under `dir` whose name ends with `ext`, recursively, as absolute
  * paths — each folder's names in order; [] when `dir` is no directory. A

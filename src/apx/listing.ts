@@ -53,16 +53,16 @@ export function uniqueRefs(data: unknown): ApRef[] {
 /** A document to list: its JSON — its data — and its classes, which say where a policy or a skill holds. */
 export interface ListedDocument {
   compiled: CompiledDocument;
-  doc: ApDocument;
+  document: ApDocument;
   holder: string;
 }
 
 /** One block as a listing entry. */
-function entryOf({ compiled, doc, holder }: ListedDocument, block: ApBlockData): ListingEntry {
+function entryOf({ compiled, document, holder }: ListedDocument, block: ApBlockData): ListingEntry {
   // A block another document holds (a fellow agent) is named by the reference itself.
   const references = uniqueRefs(block);
-  const uses = references.map(ref => resolveRef(compiled, ref)?.name ?? refName(ref));
-  const view = doc.block(addressOf(compiled, block));
+  const uses = references.map(reference => resolveRef(compiled, reference)?.name ?? refName(reference));
+  const view = document.block(addressOf(compiled, block));
   return {
     kind: block.kind, id: block.id, name: block.name, about: block.about ?? '', tags: block.tags,
     scope: view?.perimeter ?? null, uses, holder,

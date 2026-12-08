@@ -41,6 +41,7 @@ import { splitBy, splitInto, readsOf, parseEachHead } from './vars.js';
 import { splitList } from './lists.js';
 import { DECORATOR_MARK, WITHIN_DECORATOR } from './decorators.js';
 import { FORMULAS, fill } from './formulas.js';
+import type { ApRef, ApShape } from './apdoc/types.js';
 
 export const DELEGATE_VERB = 'DELEGATE';
 /** An agent's question to a delegate: a contract, its answer shaped by its INTO variable's template. */
@@ -357,6 +358,8 @@ export interface ApBackgroundWork {
   within?: string[];
   /** `BY <harness>:<agent>`: the other harness it is launched on, from outside, in a copy of its own (D66) — a piece even when not in the background. */
   harness?: string;
+  /** Its `AS`: the template what it hands back is shaped as — null when it names none. */
+  as: ApRef | null;
 }
 
 /** A MARK of a flow, as the apx keeps it (`meta.marks`): where it is written, the list it fills, the spec of each zone, its limit, its domain. */
@@ -382,6 +385,8 @@ interface FlowNode {
   /** `BY <harness>:<agent>`: launched on another harness — a piece of the registry, in the background or not. */
   harness?: string;
   into?: { target: string };
+  /** `DELEGATE … AS <template>`: the shape of what it hands back. */
+  as?: ApShape;
   /** Set here: a background delegation's id (`dlg-…`). */
   work?: string;
   /** Set here: a MARK's id (`mrk-…`) — on a DELEGATE of a contract list, the MARK it starts. */
@@ -447,6 +452,7 @@ export function bindBackgroundWork(
         found[id] = {
           flow: flow.name, step, verb: node.keyword!, task: node.text ?? '', into: nameOf(node.into), by: node.by ?? null,
           ...(each ? { each } : {}), ...(within ? { within } : {}), ...(node.harness ? { harness: node.harness } : {}),
+          as: node.as ? node.as.ref : null,
         };
       } else if (node.type === 'directive' && node.keyword === WAIT_VERB) {
         const wait = parseWait(node.text ?? '');

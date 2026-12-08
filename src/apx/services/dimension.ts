@@ -9,18 +9,20 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { TemplateBlock } from '../../apdoc/blocks.js';
-import { blocksOfKind, dimensionGlobs, resolveRef, shapeOf, storeSlots, storeSpecOf, templateSlots } from '../compiled.js';
-import { formatIssues, slotSpecsOf, validateRecord } from '../../shapeSchema.js';
+import { blocksOfKind, defhashOf, dimensionGlobs, dimensionStore, resolveRef, shapeOf, storeSlotSpecs, storeSpecOf, templateSlots } from '../compiled.js';
+import { formatIssues, validateRecord } from '../../shapeSchema.js';
 import { relativeWithin } from '../../services/fs.js';
 import { matchesAnyGlob } from '../../services/glob.js';
 import {
-  DimensionCache, StaleWrite, dimensionDefHash, dimensionParts, filesNamedIn, CACHE_FORMAT, NONE,
+  DimensionCache, StaleWrite, filesNamedIn, CACHE_FORMAT, NONE,
   type CacheEntry, type EntryState,
 } from '../dimensions.js';
 import { STORE_EXIT, StoreRefusal, fieldsText, installRecorded, resolveStore, type OpenStore } from '../stores.js';
 import { mark, next, q, since, writeUsage, type Dimension, type Op } from './dimensionQuery.js';
 import { countOf, serviceCommand, type ApxContext, type ApxOutput, type ApxService } from '../service.js';
 import { ARGUMENT } from '../verbs.js';
+import { FORMULAS, fill } from '../../formulas.js';
+import { BLOCK_KIND } from '../../blockLookup.js';
 
 /** How many hex digits of a fingerprint a message shows. */
 const HASH_SHOWN = 12;
@@ -31,23 +33,25 @@ const STALE = STORE_EXIT.stale;
 /** The dimensions, each with its store, its files and its cache at the project root. */
 async function dimensionsOf(host: ApxOutput & ApxContext): Promise<Dimension[]> {
   await installRecorded(host);
-  const blocks = blocksOfKind(host.compiled, 'dimension');
+  const blocks = blocksOfKind(host.compiled, BLOCK_KIND.dimension);
   return blocks.flatMap(block => {
-    const parts = dimensionParts(host.compiled, block);
-    if (!parts.store) return [];
+    const storeRef = dimensionStore(block);
+    const storeBlock = storeRef ? resolveRef(host.compiled, storeRef) : null;
+    if (!storeBlock) return [];
+    const defhash = defhashOf(host.compiled, block);
     let store: OpenStore;
     try {
-      store = resolveStore(storeSpecOf(parts.store), host.projectRoot, 'dimension', { kind: 'cache', defhash: dimensionDefHash(block, parts) });
+      store = resolveStore(storeSpecOf(storeBlock), host.projectRoot, 'dimension', { kind: 'cache', defhash });
     } catch (error) {
       if (error instanceof StoreRefusal) return [];
       throw error;
     }
-    const shape = shapeOf(parts.store);
+    const shape = shapeOf(storeBlock);
     const template = shape ? resolveRef(host.compiled, shape.ref) : null;
     return [{
-      block, name: block.name, store: parts.store, template: template && templateSlots(template) ? host.view(template) as TemplateBlock : null,
+      block, name: block.name, store: storeBlock, template: template && templateSlots(template) ? host.view(template) as TemplateBlock : null,
       cmd: (op: string) => serviceCommand(host.cmd, 'dimension', op, block.id),
-      cache: new DimensionCache(store, dimensionDefHash(block, parts)),
+      cache: new DimensionCache(store, defhash),
     }];
   });
 }
@@ -59,7 +63,7 @@ function fileArg(host: ApxOutput & ApxContext, dim: Dimension, op: string, arg: 
   const file = relativeWithin(dim.cache.root, resolve(arg));
   if (!file) return refuse(`\`${arg}\` lies outside the project — name a file under its root, ${dim.cache.root}`);
   const globs = dimensionGlobs(dim.block);
-  if (!matchesAnyGlob(file, globs)) return refuse(`\`${file}\` is no file ${dim.name} covers — it covers: ${globs.join(', ')}`);
+  if (!matchesAnyGlob(file, globs)) return refuse(fill(FORMULAS.apx.dimension.notCovered, { file, name: dim.name, globs: globs.join(', ') }));
   return file;
 }
 
@@ -123,7 +127,7 @@ function valueOf(dim: Dimension, text: string): { value: CacheEntry['value'] } |
   let parsed: unknown;
   try { parsed = JSON.parse(trimmed); } catch { return { error: 'the value is no JSON — write a JSON list of records, or none' }; }
   if (!Array.isArray(parsed) || parsed.length === 0) return { error: `the value is no list of records of \`${dim.store.name}\` — a list of one record at least, or none` };
-  const specs = slotSpecsOf(storeSlots(dim.store));
+  const specs = storeSlotSpecs(dim.store);
   for (const [index, item] of parsed.entries()) {
     const issues = validateRecord(item, specs);
     if (issues.length > 0) return { error: `record ${index + 1} is no record of \`${dim.store.name}\`: ${formatIssues(issues).replace(/\n/g, '; ')}` };

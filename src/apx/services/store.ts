@@ -11,6 +11,7 @@ import {
 } from '../stores.js';
 import type { ApxContext, ApxOutput, ApxService } from '../service.js';
 import { ARGUMENT } from '../verbs.js';
+import { FORMULAS, fill } from '../../formulas.js';
 
 const OPERATIONS = [
   { op: 'put', args: '<sto-id> <field>=<value> …', about: 'add a record — with the KEY already present, update it instead' },
@@ -33,7 +34,7 @@ function splitAt(args: string[], word: string): [string[], string[] | null] {
 
 /** The one key an operation names, or a refusal saying how to write it. */
 function keyArg(store: OpenStore, args: string[], op: string): string {
-  if (!args[0]) throw new StoreRefusal(STORE_EXIT.usage, `${op} takes the record's ${store.spec.storeKey ?? 'id'}: store ${op} ${store.spec.id} <${store.spec.storeKey ?? 'id'}>`);
+  if (!args[0]) throw new StoreRefusal(STORE_EXIT.usage, fill(FORMULAS.apx.store.needsKey, { op, key: store.spec.key ?? 'id', id: store.spec.id }));
   return args[0];
 }
 
@@ -41,7 +42,7 @@ const put: Op = async (host, store, args) => {
   const doc = fieldsOf(store, args);
   checkWrite(store, doc, true);
   const written = await (await open(store)).put(doc);
-  const key = store.spec.storeKey;
+  const key = store.spec.key;
   if (written.updated && key) host.out(`# ${key}=${String(doc[key])} exists as id=${written.id} — updated, not duplicated`);
   host.out(recordLine({ id: written.id, ...doc }));
   return 0;

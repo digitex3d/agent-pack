@@ -140,9 +140,9 @@ if (unit !== null && pack !== null && argv[0] === LS_VERB && argv[1] === JSON_FL
   const store = storeOf(pack);
   const docs = heldNames(pack).map(holder => {
     const payload = packPayload(pack, holder);
-    const doc = ApDocument.fromJson(payload.document);
-    doc.readsFrom(store);
-    return { compiled: compiledOf(payload), doc, holder };
+    const document = ApDocument.fromJson(payload.document);
+    document.readsFrom(store);
+    return { compiled: compiledOf(payload), document, holder };
   });
   out(JSON.stringify(listingOf(docs, { kind: unit.kind, name: unit.name })));
 } else if (pack === null) serve(parsePayload(text ?? ''), null, argv);

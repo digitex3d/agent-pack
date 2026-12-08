@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Giuseppe Federico
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { readJsonFile, writeFileAtomic } from '../services/fs.js';
+import { JSON_INDENT, readJsonFile, writeFileAtomic } from '../services/fs.js';
 import acpAdapter, { acpTransport } from '../../adapters/acp/index.js';
 import { COLOR, colorOn, paint } from '../../adapters/acp/ansi.js';
 import { banner } from '../../reporters/pretty/logo.js';
@@ -48,9 +48,6 @@ interface KnownHarness {
 
 /** The runner a bridge not installed is run with, from its npm package. */
 const NPX = 'npx';
-
-/** The indent of the kept file's JSON. */
-const JSON_INDENT = 2;
 
 /** The best-known harnesses that speak ACP, in the order they are proposed. */
 const KNOWN: readonly KnownHarness[] = [

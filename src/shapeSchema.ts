@@ -21,17 +21,18 @@
  * nested object against its own template, all the way down.
  */
 import { parseTemplate, type ParsedTemplate } from './shapeCompiler.js';
-import type { ApSlotType } from './apdoc/types.js';
+import type { ApSlotType, SLOT_KIND } from './apdoc/types.js';
 import { addressName } from './apdoc/ids.js';
 import { splitList } from './lists.js';
 
+/** A slot's machine spec — plain data, so a compiled document carries it: a text's `regex` is the source of its pattern. Its kinds are ApSlotType's (src/apdoc/types.ts). */
 export type SlotTypeSpec =
-  | { kind: 'text'; minWords?: number; maxWords?: number; regex?: RegExp }
-  | { kind: 'number'; min?: number; max?: number }
-  | { kind: 'enum'; values: string[] }
-  | { kind: 'shape'; ref: string }
-  | { kind: 'list'; ref: string; min?: number; max?: number }
-  | { kind: 'any'; raw: string };
+  | { kind: typeof SLOT_KIND.text; minWords?: number; maxWords?: number; regex?: string }
+  | { kind: typeof SLOT_KIND.number; min?: number; max?: number }
+  | { kind: typeof SLOT_KIND.enum; values: string[] }
+  | { kind: typeof SLOT_KIND.shape; ref: string }
+  | { kind: typeof SLOT_KIND.list; ref: string; min?: number; max?: number }
+  | { kind: typeof SLOT_KIND.any; raw: string };
 
 /** One validation failure, anchored to the offending field. */
 export interface SchemaIssue {
@@ -72,10 +73,12 @@ export function parseTypeSpec(rawType: string): SlotTypeSpec {
   if ((match = rawType.match(/^TEXT\b\s*(.*)$/i))) {
     const rest = match[1].trim();
     const spec: SlotTypeSpec = { kind: 'text' };
-    let constraint: RegExpMatchArray | null;
-    if ((constraint = rest.match(/MIN_WORDS\s+(\d+)/i))) spec.minWords = Number(constraint[1]);
-    if ((constraint = rest.match(/MAX_WORDS\s+(\d+)/i))) spec.maxWords = Number(constraint[1]);
-    if ((constraint = rest.match(/REGEX\s+\/(.*)\//i))) spec.regex = new RegExp(constraint[1]);
+    const minWords = rest.match(/MIN_WORDS\s+(\d+)/i);
+    if (minWords) spec.minWords = Number(minWords[1]);
+    const maxWords = rest.match(/MAX_WORDS\s+(\d+)/i);
+    if (maxWords) spec.maxWords = Number(maxWords[1]);
+    const regex = rest.match(/REGEX\s+\/(.*)\//i);
+    if (regex) spec.regex = new RegExp(regex[1]).source;
     return spec;
   }
   return { kind: 'any', raw: rawType };
@@ -162,8 +165,9 @@ function checkSlot(slot: SlotSpec, value: unknown, resolve?: SlotResolver): Sche
       if (spec.maxWords !== undefined && words > spec.maxWords) {
         issues.push({ field, message: `expected ≤${spec.maxWords} words, got ${words}` });
       }
-      if (spec.regex && !spec.regex.test(value)) {
-        issues.push({ field, message: `expected text matching ${spec.regex}, got "${value}"` });
+      const pattern = spec.regex !== undefined ? new RegExp(spec.regex) : null;
+      if (pattern && !pattern.test(value)) {
+        issues.push({ field, message: `expected text matching ${pattern}, got "${value}"` });
       }
       return issues;
     }
@@ -204,7 +208,7 @@ export function validateSlots(value: unknown, template: ParsedTemplate): SchemaI
 /** A compiled document's slot type as a validator spec — the two are mirrors. */
 export function specOfSlotType(slotType: ApSlotType): SlotTypeSpec {
   switch (slotType.kind) {
-    case 'text': return { kind: 'text', minWords: slotType.minWords, maxWords: slotType.maxWords, regex: slotType.regex !== undefined ? new RegExp(slotType.regex) : undefined };
+    case 'text': return { kind: 'text', minWords: slotType.minWords, maxWords: slotType.maxWords, regex: slotType.regex };
     case 'number': return { kind: 'number', min: slotType.min, max: slotType.max };
     case 'enum': return { kind: 'enum', values: slotType.values };
     case 'shape': return { kind: 'shape', ref: addressName(slotType.ref.target) };
@@ -213,12 +217,14 @@ export function specOfSlotType(slotType: ApSlotType): SlotTypeSpec {
   }
 }
 
-/**
- * Compiled slots as the validator and the schema compiler read them —
- * `allOptional` for a partial write, where no slot is required.
- */
-export function slotSpecsOf(slots: readonly { name: string; optional: boolean; type: ApSlotType }[], allOptional = false): SlotSpec[] {
-  return slots.map(slot => ({ name: slot.name, optional: allOptional || slot.optional, spec: specOfSlotType(slot.type) }));
+/** Compiled slots as the validator and the schema compiler read them. */
+export function slotSpecsOf(slots: readonly { name: string; optional: boolean; type: ApSlotType }[]): SlotSpec[] {
+  return slots.map(slot => ({ name: slot.name, optional: slot.optional, spec: specOfSlotType(slot.type) }));
+}
+
+/** Slot specs for a partial write, where no slot is required. */
+export function optionalSpecs(specs: readonly SlotSpec[]): SlotSpec[] {
+  return specs.map(slot => ({ ...slot, optional: true }));
 }
 
 /**
@@ -278,7 +284,7 @@ function slotJsonSchema(spec: SlotTypeSpec, resolve: SlotResolver | undefined, e
       const words = [spec.minWords !== undefined && `≥${spec.minWords}`, spec.maxWords !== undefined && `≤${spec.maxWords}`].filter(Boolean);
       return {
         type: 'string',
-        ...(spec.regex ? { pattern: spec.regex.source } : {}),
+        ...(spec.regex ? { pattern: spec.regex } : {}),
         ...(words.length ? { description: `${words.join(', ')} words` } : {}),
       };
     }

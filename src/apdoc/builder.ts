@@ -748,7 +748,7 @@ export class DocumentBuilder implements BlockCx {
         const type: ApSlotType = { kind: 'text' };
         if (spec.minWords !== undefined) type.minWords = spec.minWords;
         if (spec.maxWords !== undefined) type.maxWords = spec.maxWords;
-        if (spec.regex) type.regex = spec.regex.source;
+        if (spec.regex) type.regex = spec.regex;
         return type;
       }
       case 'number': {

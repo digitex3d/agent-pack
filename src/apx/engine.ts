@@ -23,7 +23,7 @@ import {
   addressOf, agentStores, allBlocks, blockWithId, blocksOfKind, lensInOf, lensOutOf, mandateOf, membersOf, readCompiled, resolveRef, rolesOf, rootBlock,
   sharedOf, teamOf, teamsOf, templateNamed, variableScope, variableType, type CompiledDocument,
 } from './compiled.js';
-import { slotResolver, slotsOf } from './slotSpecs.js';
+import { slotResolver, slotsOf } from './compiled.js';
 import { KIND_STRATEGIES } from '../apdoc/blocks.js';
 import { mdEnv, renderPreamble, renderEntry, renderMd } from '../../adapters/md/index.js';
 import { renderNodes, type MdEnv } from '../../adapters/md/toolkit.js';
@@ -54,9 +54,12 @@ import { installRecorded } from './stores.js';
 import { constantOf, readsOf } from '../vars.js';
 import { servicesOf, serviceOf } from './services/registry.js';
 import { waitFor, OLD_DELEGATE_KIND } from './services/delegate.js';
-import { NODE, countOf, emptyVariable, notCompiled, reasonOf, type NamedValue } from './service.js';
+import { EXIT, NODE, countOf, emptyVariable, notCompiled, reasonOf, type NamedValue } from './service.js';
 import { ContractWork } from './contractWork.js';
 import { globRegExp } from '../services/glob.js';
+import { JSON_INDENT } from '../services/fs.js';
+import { BLOCK_KIND } from '../blockLookup.js';
+import { SLOT_KIND } from '../apdoc/types.js';
 
 /** The exit of an UNTIL*'s answer at its round limit: the loop ends (src/check.ts roundLine). */
 const ROUND_LIMIT = 7;
@@ -64,8 +67,8 @@ const ROUND_LIMIT = 7;
 /** What the apx says, by area (src/config/formulas.json). */
 const WORDS = FORMULAS.apx;
 
-/** The block kinds the engine tells apart, each by its name. */
-const KIND = { agent: 'agent', team: 'team', main: 'main', flow: 'flow', template: 'template', policy: 'policy', procedure: 'procedure', dimension: 'dimension', variable: 'var' } as const;
+/** The indent `get <id> json` prints a block with: one space, denser than a file's (JSON_INDENT). */
+const BLOCK_JSON_INDENT = 1;
 
 /** Where an executor's contract was written (`ApExecutorSpec.site`). */
 const SITE = { procedure: 'procedure' } as const;
@@ -268,7 +271,7 @@ export class ApxEngine {
     this.cmd = inUnit === null ? runCommand(exe) : `${runCommand(exe)} ${inUnit}`;
     this.root = rootBlock(compiled) as ApBlockData;
     this.env = mdEnv(doc, id => ` [${this.cmd} get ${id}]`, agent => (!agent || agent === this.root.name ? this.cmd : this.sibling(agent)));
-    this.agent = this.root.kind === KIND.agent ? this.root : null;
+    this.agent = this.root.kind === BLOCK_KIND.agent ? this.root : null;
     for (const block of doc.all()) this.byId.set(block.id, block);
     this.rootView = this.view(this.root);
   }
@@ -398,17 +401,17 @@ export class ApxEngine {
     const add = (block: ApBlockData | null) => {
       if (!block || always.has(block.id)) return;
       always.add(block.id);
-      if (block.kind === KIND.template) for (const reference of uniqueRefs(block)) add(resolveRef(this.compiled, reference));
+      if (block.kind === BLOCK_KIND.template) for (const reference of uniqueRefs(block)) add(resolveRef(this.compiled, reference));
     };
     for (const role of this.agent ? rolesOf(this.agent) : []) add(resolveRef(this.compiled, role));
-    for (const policy of blocksOfKind(this.compiled, KIND.policy)) add(policy);
+    for (const policy of blocksOfKind(this.compiled, BLOCK_KIND.policy)) add(policy);
     const lensIn = lensInOf(this.root);
     if (lensIn) add(resolveRef(this.compiled, lensIn.ref));
     const lensOut = this.agent ? lensOutOf(this.agent) : null;
     if (lensOut) add(resolveRef(this.compiled, lensOut.ref));
     // A variable is runtime state, served by `get <name>` — never opened.
     const blocks = allBlocks(this.compiled);
-    return blocks.filter(block => block.id !== this.root.id && block.kind !== KIND.variable && (always.has(block.id) || this.text(block).length <= this.budget.block));
+    return blocks.filter(block => block.id !== this.root.id && block.kind !== BLOCK_KIND.variable && (always.has(block.id) || this.text(block).length <= this.budget.block));
   }
 
   private scope(): number {
@@ -425,7 +428,7 @@ export class ApxEngine {
     // Its team, by reference: the team's block — its members, its routing — is the team's own document's.
     const team = this.agent ? teamOf(this.agent) : null;
     if (team) this.out(`team: ${this.refLabel(team)}`);
-    const policies = blocksOfKind(this.compiled, KIND.policy);
+    const policies = blocksOfKind(this.compiled, BLOCK_KIND.policy);
     if (policies.length > 0) {
       this.out('respect:');
       for (const policy of policies) this.out(`  ${this.inScope(policy)}`);
@@ -435,12 +438,12 @@ export class ApxEngine {
     const stores = agentStores(this.compiled);
     if (stores.length === 0) this.say(WORDS.scope.noStores);
     for (const store of stores) this.out(`  ${this.inScope(store)}`);
-    const dimensions = blocksOfKind(this.compiled, KIND.dimension);
+    const dimensions = blocksOfKind(this.compiled, BLOCK_KIND.dimension);
     if (dimensions.length > 0) {
       this.say(WORDS.scope.dimensions);
       for (const dimension of dimensions) this.out(`  ${this.inScope(dimension)}`);
     }
-    const variables = blocksOfKind(this.compiled, KIND.variable);
+    const variables = blocksOfKind(this.compiled, BLOCK_KIND.variable);
     if (variables.length > 0) {
       this.out(`variables:  — read: ${this.cmd} get <name>, store: ${this.cmd} set <name> -`);
       for (const variable of variables) this.out(`  ${this.inScope(variable)}`);
@@ -518,7 +521,7 @@ export class ApxEngine {
     const blocks = allBlocks(this.compiled);
     const hits = blocks.filter(block => terms.every(term => matches(block, term)));
     // One model, two renderings: the listing as JSON (the chat's launcher reads it), or as lines.
-    if (json) return this.print(JSON.stringify(listingOf([{ compiled: this.compiled, doc: this.doc, holder: this.inUnit ?? '' }], null)));
+    if (json) return this.print(JSON.stringify(listingOf([{ compiled: this.compiled, document: this.doc, holder: this.inUnit ?? '' }], null)));
     for (const [kind, blocks] of this.groups(hits)) {
       this.out(`${kind} (${blocks.length})`);
       if (!count) for (const block of blocks) this.out(`  ${this.listed(block)}`);
@@ -538,7 +541,7 @@ export class ApxEngine {
     const block = this.blockArg('get', args);
     if (!block) return this.lastCode;
     this.printed.add(block.id);
-    if (args[1] === ARGUMENT.json) return this.print(JSON.stringify(block, null, 1));
+    if (args[1] === ARGUMENT.json) return this.print(JSON.stringify(block, null, BLOCK_JSON_INDENT));
     this.print(this.text(block));
     const view = this.view(block);
     this.out(`# ${view.title}  ${block.id}  ${block.chars}ch${view.tagged}`);
@@ -587,7 +590,7 @@ export class ApxEngine {
   private flow(args: string[]): number {
     const block = this.blockArg('flow', args);
     if (!block) return this.lastCode;
-    if (block.kind !== KIND.flow) return this.refuse(2, WORDS.flow.notFlow, { id: block.id, kind: block.kind });
+    if (block.kind !== BLOCK_KIND.flow) return this.refuse(EXIT.usage, WORDS.flow.notFlow, { id: block.id, kind: block.kind });
     const script = this.flowScript(block);
     const run = this.compiled.meta.flowRun;
     if (script && run) return this.print(fill(run, { script, steps: `${this.cmd} get ${block.id}` }));
@@ -653,7 +656,7 @@ export class ApxEngine {
       return variable ? variableType(variable) : null;
     }
     const template = spec.output.template ? templateNamed(this.compiled, spec.output.template) : null;
-    return template ? ({ id: template.id, target: addressOf(this.compiled, template), kind: KIND.template } as ApRef) : null;
+    return template ? ({ id: template.id, target: addressOf(this.compiled, template), kind: BLOCK_KIND.template } as ApRef) : null;
   }
 
   /**
@@ -797,7 +800,7 @@ export class ApxEngine {
   private noProgramYet(id: string, spec: ApExecutorSpec, program: string): number {
     const again = `${this.cmd} run ${id}${spec.output.into && spec.site === SITE.procedure ? ` --into ${spec.output.into}` : ''}`;
     const previous = this.previousProgram(spec);
-    const procedures = blocksOfKind(this.compiled, KIND.procedure);
+    const procedures = blocksOfKind(this.compiled, BLOCK_KIND.procedure);
     const writer = procedures.find(block => block.name === WRITE_PROGRAM);
     const writerView = writer ? this.view(writer) : null;
     return this.fail(10, [
@@ -828,7 +831,7 @@ export class ApxEngine {
       const failure = testFailure(test, ran);
       if (failure) return this.refuse(6, WORDS.program.testFailed, { id, why: test.why, failure });
     }
-    writeFileSync(join(directory, 'manifest.json'), `${JSON.stringify({ ...manifest, tested: proof }, null, 2)}\n`);
+    writeFileSync(join(directory, 'manifest.json'), `${JSON.stringify({ ...manifest, tested: proof }, null, JSON_INDENT)}\n`);
     return null;
   }
 
@@ -943,7 +946,7 @@ export class ApxEngine {
     if (!slots) return null;
     const resolver = slotResolver(this.compiled);
     const issues = list
-      ? validateRecord({ [list.name]: value }, [{ name: list.name, optional: false, spec: { kind: 'list', ref: refName(template), min: list.min } }], resolver)
+      ? validateRecord({ [list.name]: value }, [{ name: list.name, optional: false, spec: { kind: SLOT_KIND.list, ref: refName(template), min: list.min } }], resolver)
       : validateRecord(value, slots, resolver);
     return issuesText(issues);
   }
@@ -993,7 +996,7 @@ export class ApxEngine {
   private text(block: ApBlockData): string {
     // The root of an agent's document is its definition; a team — a unit's root, or a member's team — is its view.
     if (block.id === this.root.id) return renderPreamble(this.doc, this.env);
-    if (block.kind === KIND.team || block.kind === KIND.main) return this.teamView(block);
+    if (block.kind === BLOCK_KIND.team || block.kind === BLOCK_KIND.main) return this.teamView(block);
     return renderEntry(this.view(block), 1, this.env);
   }
 
@@ -1004,10 +1007,10 @@ export class ApxEngine {
       const label = this.refLabel(memberRef);
       return this.doc.reach(memberRef)?.described(label) ?? label;
     };
-    const shared = team.kind === KIND.team ? sharedOf(team) : null;
+    const shared = team.kind === BLOCK_KIND.team ? sharedOf(team) : null;
     const view = this.view(team);
     const members = membersOf(team);
-    const teams = team.kind === KIND.main ? teamsOf(team) : [];
+    const teams = team.kind === BLOCK_KIND.main ? teamsOf(team) : [];
     return `${[
       view.heading,
       ...section('members', members.map(memberRow)),
@@ -1021,7 +1024,7 @@ export class ApxEngine {
   private links(block: ApBlockData): void {
     // Every policy in the document binds the agent — imported, not referenced by a line.
     const isRoot = block.id === this.root.id;
-    const policies = isRoot ? blocksOfKind(this.compiled, KIND.policy) : [];
+    const policies = isRoot ? blocksOfKind(this.compiled, BLOCK_KIND.policy) : [];
     const references = uniqueRefs(block);
     const uses = [...references.map(reference => this.refLabel(reference)), ...policies.map(policy => this.label(policy))];
     this.out('uses:');
@@ -1032,7 +1035,7 @@ export class ApxEngine {
     const blocks = allBlocks(this.compiled);
     const users = blocks.filter(candidate => {
       const candidateReferences = uniqueRefs(candidate);
-      return candidate.id !== block.id && (candidateReferences.some(reference => reference.target === address) || (block.kind === KIND.policy && candidate.id === this.root.id));
+      return candidate.id !== block.id && (candidateReferences.some(reference => reference.target === address) || (block.kind === BLOCK_KIND.policy && candidate.id === this.root.id));
     });
     if (users.length === 0) this.say(WORDS.lookup.nothingInside);
     for (const user of users) this.out(`  ${this.label(user)}`);
@@ -1063,8 +1066,8 @@ export class ApxEngine {
     const block = resolveRef(this.compiled, reference);
     if (block) return this.label(block);
     const name = refName(reference);
-    if (reference.kind === KIND.agent) return `agent ${name}  [${this.sibling(name)} scope]`;
-    if (reference.kind === KIND.team) return `team ${name}  [${this.sibling(name)} start]`;
+    if (reference.kind === BLOCK_KIND.agent) return `agent ${name}  [${this.sibling(name)} scope]`;
+    if (reference.kind === BLOCK_KIND.team) return `team ${name}  [${this.sibling(name)} start]`;
     return `${reference.kind} ${name}  (missing from the compiled sources)`;
   }
 
@@ -1115,7 +1118,7 @@ export class ApxEngine {
     }
     const block = blockWithId(this.compiled, id);
     if (block) return block;
-    const [team] = blocksOfKind(this.compiled, KIND.team);
+    const [team] = blocksOfKind(this.compiled, BLOCK_KIND.team);
     const members = team ? membersOf(team) : [];
     const fellow = members.find(member => member.id === id && !resolveRef(this.compiled, member));
     this.lastCode = fellow
@@ -1179,7 +1182,7 @@ export class ApxEngine {
     const variables = this.sessionVars();
     if (!variables) return this.lastCode;
     let stored: string | null;
-    try { stored = variables.read(name, variableScope(block)); } catch (error) { return this.fail(2, `reading ${name}: ${reasonOf(error)}`); }
+    try { stored = variables.read(name, variableScope(block)); } catch (error) { return this.fail(EXIT.usage, `reading ${name}: ${reasonOf(error)}`); }
     this.print(this.text(block));
     const view = this.view(block);
     this.out(`# ${view.title}  ${block.id}`);
@@ -1222,7 +1225,7 @@ export class ApxEngine {
       // A typed value refused: the shape it takes, spelled out, so the next try is the right one.
       const type = variableType(block);
       const slots = type ? slotsOf(this.compiled, type) : null;
-      if (type && slots && failed.code === 2) this.out(`# the JSON \`${refName(type)}\` takes: ${JSON.stringify(jsonExample(slots, slotResolver(this.compiled)))}`);
+      if (type && slots && failed.code === EXIT.usage) this.out(`# the JSON \`${refName(type)}\` takes: ${JSON.stringify(jsonExample(slots, slotResolver(this.compiled)))}`);
       return this.refuse(failed.code, WORDS.variables.setRefused, { reason: failed.reason });
     }
     this.say(WORDS.variables.setDone, { name });
@@ -1238,13 +1241,13 @@ export class ApxEngine {
     const typeRef = variableType(block);
     const type = typeRef ? refName(typeRef) : '';
     if (typeRef) {
-      if (!slotsOf(this.compiled, typeRef)) return { code: 1, reason: notCompiled(block.name, type) };
+      if (!slotsOf(this.compiled, typeRef)) return { code: EXIT.missing, reason: notCompiled(block.name, type) };
       const issues = this.contractIssues(value, typeRef);
-      if (issues) return { code: 2, reason: `the value is not shaped as \`${type}\`: ${issues}` };
+      if (issues) return { code: EXIT.usage, reason: `the value is not shaped as \`${type}\`: ${issues}` };
     }
     const session = this.openSession();
-    if (typeof session === 'string') return { code: 2, reason: session };
-    try { session.write(block.name, variableScope(block), { value, type, by: this.root.name }); } catch (error) { return { code: 2, reason: `storing ${block.name}: ${reasonOf(error)}` }; }
+    if (typeof session === 'string') return { code: EXIT.usage, reason: session };
+    try { session.write(block.name, variableScope(block), { value, type, by: this.root.name }); } catch (error) { return { code: EXIT.usage, reason: `storing ${block.name}: ${reasonOf(error)}` }; }
     return null;
   }
 
@@ -1262,7 +1265,7 @@ export class ApxEngine {
 
   /** A variable of this agent, by name. */
   variable(name: string): ApBlockData | null {
-    const variables = blocksOfKind(this.compiled, KIND.variable);
+    const variables = blocksOfKind(this.compiled, BLOCK_KIND.variable);
     return variables.find(variable => variable.name === name) ?? null;
   }
 

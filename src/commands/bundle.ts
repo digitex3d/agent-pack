@@ -224,7 +224,8 @@ export async function bundleAllOnce(
         const { bundle, files } = await bundleAndEmit(agent.name, config, adapter, ctx, { judge });
         keepFirstDocument(agentDocuments, agent.name, bundle.structure);
         for (const spec of Object.values(bundle.structure?.meta.executors ?? {})) if (spec.program) programIds.add(spec.program);
-        if (bundle.structure) for (const hash of documentDefHashes(readCompiled(bundle.structure.asJson()))) defhashes.add(hash);
+        const hashes = bundle.structure ? documentDefHashes(readCompiled(bundle.structure.asJson())) : [];
+        hashes.forEach(hash => { defhashes.add(hash); });
         const meta = bundle.structure?.meta;
         if (bundle.structure && (bundle.structure.perimeter() || meta?.background || meta?.marks)) guarded = true;
         const delegate = bundle.structure?.meta.delegate;

@@ -21,6 +21,9 @@ import type { ApExecutorSpec } from '../executor.js';
 import type { ContractWork } from './contractWork.js';
 import { FORMULAS, fill } from '../formulas.js';
 
+/** The exit codes of a call that fails, whatever serves it: something does not exist, wrong usage. */
+export const EXIT = { missing: 1, usage: 2 } as const;
+
 /** One operation of a service: its name, what follows it, what it does — as the help prints it. */
 export interface ApxOperation {
   op: string;

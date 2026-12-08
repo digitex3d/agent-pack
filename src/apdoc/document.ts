@@ -17,15 +17,18 @@
  * consumer ever needs `instanceof` (duck-typing survives module realms).
  */
 import { resolve as resolvePath } from 'node:path';
-import type { ApBlockData, ApDocumentMeta, ApMdMeta, ApOutlineItem, ApOutlinePart, ApRef, ApNode, ApLine } from './types.js';
+import type { ApBlockData, ApDerivedMeta, ApDocumentMeta, ApMdMeta, ApOutlineItem, ApOutlinePart, ApRef, ApNode, ApLine } from './types.js';
 import { lineHeadOf, walk } from './nodes.js';
 import { DISTILLED_DIR } from '../apx/paths.js';
+import { dimensionDefHash } from '../apx/dimensions.js';
 import type { ApBlock } from './block.js';
 import type { AgentBlock, DimensionBlock, DomainBlock, TemplateBlock } from './blocks.js';
 import { DECORATOR_MARK, WITHIN_DECORATOR } from '../decorators.js';
 import type { PerimeterGlobs } from '../primitives.js';
 import { literalGlob } from '../services/glob.js';
-import { slotSpecsOf, type SlotSpec, type SlotResolver } from '../shapeSchema.js';
+import { JSON_INDENT } from '../services/fs.js';
+import type { SlotSpec, SlotResolver } from '../shapeSchema.js';
+import { BLOCK_KIND, ofKind, templateNamed, templateResolver, templateSpecs } from '../blockLookup.js';
 import { KIND_STRATEGIES, strategyOf, installPluginKind } from './blocks.js';
 import { registerPlugin } from '../plugins.js';
 import { FORMULAS } from '../formulas.js';
@@ -190,21 +193,17 @@ export class ApDocument {
 
   /** The slots of the template a Ref points at — null when it is no template of this document. */
   slotsOf(ref: ApRef): SlotSpec[] | null {
-    const target = this.resolve(ref);
-    return target?.kind === 'template' ? slotsOfTemplate(target as TemplateBlock) : null;
+    return templateSpecs(this.resolve(ref), slotsOfTemplate);
   }
 
   /** A template of the document, by name — or null. */
   templateNamed(name: string): TemplateBlock | null {
-    return (this.byKind('template').find(block => block.name === name) as TemplateBlock | undefined) ?? null;
+    return templateNamed(this.all(), name) as TemplateBlock | null;
   }
 
   /** The document's templates by name — how nested `<template>` slots resolve. */
   slotResolver(): SlotResolver {
-    return name => {
-      const template = this.templateNamed(name);
-      return template ? slotsOfTemplate(template) : null;
-    };
+    return templateResolver(this.all(), slotsOfTemplate);
   }
 
   /**
@@ -267,7 +266,7 @@ export class ApDocument {
   }
 
   byKind(kind: string): ApBlock[] {
-    return [...this.blocks.values()].filter(block => block.kind === kind);
+    return ofKind(this.all(), kind);
   }
 
   /** Blocks of one provenance, in insertion (production) order. */
@@ -293,7 +292,25 @@ export class ApDocument {
       if (key === rootKey) continue;
       ordered[key] = block;
     }
-    return `${JSON.stringify({ schemaVersion: this.schemaVersion, meta: this.docMeta, blocks: ordered }, null, 2)}\n`;
+    const meta: ApDocumentMeta & ApDerivedMeta = { ...this.docMeta, ...this.derivedMeta() };
+    return `${JSON.stringify({ schemaVersion: this.schemaVersion, meta, blocks: ordered }, null, JSON_INDENT)}\n`;
+  }
+
+  /** What the compiler works out of the blocks for the apx: the agent's stores, each dimension's defhash. */
+  private derivedMeta(): ApDerivedMeta {
+    const stores = this.agentStores();
+    const dimensions = this.byKind(BLOCK_KIND.dimension) as DimensionBlock[];
+    return {
+      agentStores: stores.map(store => store.address),
+      defhashes: Object.fromEntries(dimensions.map(dimension => [dimension.id, this.defhashOf(dimension)])),
+    };
+  }
+
+  /** A dimension's defhash, on the canonical shapes of the dimension and of the blocks it takes in: its store, the template EACH names. */
+  private defhashOf(dimension: DimensionBlock): string {
+    const store = dimension.store ? this.resolve(dimension.store) : null;
+    const each = dimension.eachRef ? this.resolve(dimension.eachRef) : null;
+    return dimensionDefHash(dimension.canonicalJson(), { store: store?.canonicalJson() ?? null, each: each?.canonicalJson() ?? null });
   }
 
   // ----------------------------------------------------------------- layout
@@ -371,9 +388,9 @@ export class ApDocument {
   // asLibraryMap(): R7 — the library.map.json entries as a projection.
 }
 
-/** A template block's slots as the validator and the schema compiler read them. */
-function slotsOfTemplate(template: TemplateBlock): SlotSpec[] | null {
-  return template.slots ? slotSpecsOf(template.slots) : null;
+/** A template block's slots as the validator and the schema compiler read them — the ones its JSON carries. */
+function slotsOfTemplate(template: ApBlock): SlotSpec[] | null {
+  return (template as TemplateBlock).slotSpecs();
 }
 
 // ---------------------------------------------------------------------------

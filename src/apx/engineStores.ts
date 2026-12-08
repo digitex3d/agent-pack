@@ -11,6 +11,7 @@
  */
 import type { ApSlot, ApSlotType } from '../apdoc/types.js';
 import { DEFAULT_DRIVER } from '../storeDrivers/types.js';
+import { slotSpecsOf } from '../shapeSchema.js';
 import { resolveStore, type OpenStore, type StoreSpec } from './stores.js';
 
 /** The driver every engine table is kept by. */
@@ -25,8 +26,8 @@ function slot(name: string, type: ApSlotType, optional = false): ApSlot {
   return { name, optional, type, rules: [], chars: 0 };
 }
 
-function spec(name: string, about: string, slots: ApSlot[], storeKey: string | null): StoreSpec {
-  return { name, about, slots, storeKey, id: `engine.${name}`, storeDriver: ENGINE_DRIVER, lasts: 'session' };
+function spec(name: string, about: string, slots: ApSlot[], key: string | null): StoreSpec {
+  return { name, about, slots, slotSpecs: slotSpecsOf(slots), key, id: `engine.${name}`, driver: ENGINE_DRIVER, lasts: 'session' };
 }
 
 /** The variables of one scope — SESSION (`session`) or an agent's private ones (`private/<agent>`); a record per name. */

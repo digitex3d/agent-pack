@@ -4,6 +4,7 @@ import { loadConfig } from '../config.js';
 import { harnessesOf, type HarnessRow } from '../harnesses.js';
 import { printUsage } from './usage.js';
 import { JSON_FLAG } from '../apx/verbs.js';
+import { JSON_INDENT } from '../services/fs.js';
 
 /**
  * CLI command: `agent-pack harness list` — the harnesses a delegation can go
@@ -37,7 +38,7 @@ export async function harness(args: string[]): Promise<void> {
     console.log(JSON.stringify(rows.map(row => ({
       harness: row.name, installed: true, enabled: row.enabled, delegable: row.enabled && row.invocation !== null,
       via: row.transport, cli: row.invocation?.cli ?? null, onPath: row.onPath, ...(row.problem ? { problem: row.problem } : {}),
-    })), null, 2));
+    })), null, JSON_INDENT));
     return;
   }
   console.log(renderHarnessTable(rows));

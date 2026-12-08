@@ -11,7 +11,7 @@ import type { ApBlockData } from '../../apdoc/types.js';
 import { dimensionEach, dimensionGlobs, storeSlots } from '../compiled.js';
 import { projectFiles } from '../../services/fs.js';
 import { filtersOn } from '../../storeDrivers/filters.js';
-import type { DimensionCache } from '../dimensions.js';
+import { FILE_FIELD, type DimensionCache } from '../dimensions.js';
 import { matchesAnyGlob } from '../../services/glob.js';
 import { STORE_EXIT, fieldsText } from '../stores.js';
 import { countOf, type ApxContext, type ApxOutput } from '../service.js';
@@ -40,7 +40,7 @@ export type Op = (host: ApxOutput & ApxContext, dim: Dimension, args: string[]) 
 export const q: Op = async (host, dim, args) => {
   const json = args.includes(ARGUMENT.json);
   const slots = storeSlots(dim.store);
-  const filters = filtersOn(args.filter(arg => arg !== ARGUMENT.json), slots.map(slot => slot.name), '_file');
+  const filters = filtersOn(args.filter(arg => arg !== ARGUMENT.json), slots.map(slot => slot.name), FILE_FIELD);
   if (typeof filters === 'string') return host.fail(STORE_EXIT.usage, `${dim.name}: ${filters}`);
   const { rows, stale } = await dim.cache.query(filters);
   if (json) host.out(JSON.stringify(rows));

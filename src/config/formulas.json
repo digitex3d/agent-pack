@@ -481,6 +481,13 @@
     },
     "registry": {
       "answer": "{id} ran on {harness}: its answer is the file its command wrote — {cmd} delegate deliver {id} --answer"
+    },
+    "store": {
+      "needsKey": "{op} takes the record's {key}: store {op} {id} <{key}>",
+      "noDriver": "store {name}: no driver \"{driver}\" (installed: {installed}) — run agent-pack bundle all"
+    },
+    "dimension": {
+      "notCovered": "`{file}` is no file {name} covers — it covers: {globs}"
     }
   },
 

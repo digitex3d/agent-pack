@@ -28,11 +28,13 @@ import { parsePayload } from './payload.js';
 import { resolveWorkspace } from '../workspace/registry.js';
 import type { Allowed, Delivery, WorkspaceSession } from '../workspace/types.js';
 import { constantOf, readsOf } from '../vars.js';
-import { NODE, countOf, emptyVariable, notCompiled, reasonOf, type ApxContext, type ApxOutput, type ApxSession, type NamedValue } from './service.js';
+import { EXIT, countOf, emptyVariable, notCompiled, reasonOf, type ApxContext, type ApxOutput, type ApxSession, type NamedValue } from './service.js';
 import { type PerimeterGlobs } from '../primitives.js';
 import { matchesAnyGlob, literalGlob } from '../services/glob.js';
-import { addressOf, blocksOfKind, bodyNodes, templateNamed } from './compiled.js';
-import { slotResolver, slotsOf } from './slotSpecs.js';
+import { JSON_INDENT } from '../services/fs.js';
+import { addressOf, blocksOfKind, templateNamed } from './compiled.js';
+import { BLOCK_KIND } from '../blockLookup.js';
+import { slotResolver, slotsOf } from './compiled.js';
 
 /** What the apx says, by area (src/config/formulas.json). */
 const WORDS = FORMULAS.apx;
@@ -62,7 +64,7 @@ function flagValue(args: string[], flag: string): string | undefined {
 }
 
 /** What a delivery exits with when it does not go through: the piece's state does not allow it, the call lacks a flag, its trial refuses it. */
-const DELIVERY_EXIT = { state: 1, usage: 2, refused: 3 } as const;
+const DELIVERY_EXIT = { state: 1, usage: EXIT.usage, refused: 3 } as const;
 
 /** One delivery of a contract: the piece, its trial run on the copy, the reason for what it leaves out, and — from another harness — its answer. */
 interface ContractDelivery {
@@ -273,7 +275,7 @@ export class ContractWork {
 
   /** The globs a domain of this document writes — what a MARK's WITHIN lets its contracts write beyond their zones. */
   private domainGlobs(name: string | null): string[] {
-    const domains = blocksOfKind(this.host.compiled, 'domain');
+    const domains = blocksOfKind(this.host.compiled, BLOCK_KIND.domain);
     const domain = name ? domains.find(block => block.name === name) : undefined;
     if (!domain) return [];
     const view = this.host.view(domain) as DomainBlock;
@@ -454,7 +456,7 @@ export class ContractWork {
     const marks = zoneMarks(record.dlg);
     return [
       `Carry out the contract ${record.dlg}: its spec, shaped as \`${mark.spec}\`, is`,
-      '```json', JSON.stringify(JSON.parse(record.spec || '{}'), null, 2), '```',
+      '```json', JSON.stringify(JSON.parse(record.spec || '{}'), null, JSON_INDENT), '```',
       ...(zones.length ? ['', `Its zones: ${zonesText(zones).split(';').join(', ')} — write inside them, between the lines that hold \`${marks.open}\` and \`${marks.close}\`, and leave those marks where they are.`] : []),
       '', `You may also create files${within.length ? `, and write ${within.join(', ')}` : ''}; anything else you change is left out of the delivery.`,
       'When the contract cannot be honoured as written, change nothing and say why.',
@@ -486,7 +488,7 @@ export class ContractWork {
     if (record.reason) this.host.out(`blocked: ${record.reason}`);
     if (record.left_out) this.host.say(WORDS.deliver.done.leftOut, { files: record.left_out, why: record.why });
     this.host.out('spec:');
-    this.host.print(JSON.stringify(JSON.parse(record.spec || '{}'), null, 2));
+    this.host.print(JSON.stringify(JSON.parse(record.spec || '{}'), null, JSON_INDENT));
     if (record.state === STATE.running) {
       this.host.say(WORDS.contract.workInCopy, { copy: contracts.workspace().path(record.dlg) });
       this.host.out(`# when done: ${this.host.cmd} delegate deliver ${record.dlg}`);
@@ -646,10 +648,11 @@ export class ContractWork {
     const handed = this.handedValues(work.task);
     if ('empty' in handed) return this.host.refuse(1, WORDS.elsewhere.unfilled, { empty: emptyVariable(handed.empty), id: record.dlg });
     const shape = this.elsewhereShape(record.dlg);
+    const shapeSlots = shape ? slotsOf(this.host.compiled, shape) : null;
     const prompt = [
       work.task,
-      ...(handed.values.length ? ['', 'What you are handed:', '```json', JSON.stringify(Object.fromEntries(handed.values.map(entry => [entry.name, entry.value])), null, 2), '```'] : []),
-      ...(shape ? ['', `Answer with JSON shaped as \`${refName(shape)}\`, like: ${JSON.stringify(jsonExample(slotsOf(this.host.compiled, shape)!, slotResolver(this.host.compiled)))}`] : []),
+      ...(handed.values.length ? ['', 'What you are handed:', '```json', JSON.stringify(Object.fromEntries(handed.values.map(entry => [entry.name, entry.value])), null, JSON_INDENT), '```'] : []),
+      ...(shape && shapeSlots ? ['', `Answer with JSON shaped as \`${refName(shape)}\`, like: ${JSON.stringify(jsonExample(shapeSlots, slotResolver(this.host.compiled)))}`] : []),
     ];
     const command = this.openElsewhere(contracts, record.dlg, invocation, agent, ['**'], prompt, shape);
     if (!contracts.table.transition(record.dlg, STATE.running, STATE.running, { harness: work.harness })) return this.host.refuse(4, WORDS.contract.changedDelegate, { id: record.dlg });
@@ -711,7 +714,7 @@ export class ContractWork {
     ].join('\n');
     writeFileSync(files.prompt, `${prompt}\n`);
     const slots = shape ? slotsOf(this.host.compiled, shape) : null;
-    if (shape && invocation.shape && slots) writeFileSync(files.schema, JSON.stringify(jsonSchemaOf(slots, slotResolver(this.host.compiled)), null, 2));
+    if (shape && invocation.shape && slots) writeFileSync(files.schema, JSON.stringify(jsonSchemaOf(slots, slotResolver(this.host.compiled)), null, JSON_INDENT));
     const flag = shape && invocation.shape && slots ? invocation.shape.replace(/\{schema\}/g, files.schema) : '';
     const model = this.modelOf(invocation, agent);
     const modelFlag = model ? invocation.model!.replace(/\{model\}/g, model) : '';
@@ -722,11 +725,8 @@ export class ContractWork {
   /** The AS of a delegation to another harness, as a reference — null when it has none, or its template was not compiled in. */
   private elsewhereShape(pieceId: string): ApRef | null {
     const work = this.host.compiled.meta.background?.[pieceOf(pieceId).work];
-    if (!work) return null;
-    for (const { node } of bodyNodes(this.host.compiled)) {
-      if (node.type === NODE.directive && node.work === pieceOf(pieceId).work && node.as) return slotsOf(this.host.compiled, node.as.ref) ? node.as.ref : null;
-    }
-    return null;
+    if (!work?.as) return null;
+    return slotsOf(this.host.compiled, work.as) ? work.as : null;
   }
 
   /**

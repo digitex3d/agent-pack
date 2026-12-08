@@ -5,7 +5,7 @@
  * and the kind-strategy registry that makes every per-kind decision.
  *
  * Rule of the module: NO `if (kind === …)` anywhere. Each class owns its
- * typed fields, its JSON shape (`argsJson`), its id prefix and its own
+ * typed fields, its JSON shape (`allArgs`, `argsKept`), its id prefix and its own
  * construction from a source (`fromDefinition`). Whatever must be decided
  * per kind WITHOUT an instance (building, indexing, ref ids) is answered by
  * the KIND_STRATEGIES registry, whose rows only point back at the classes —
@@ -14,7 +14,7 @@
 import type { ApRef, ApShape, ApSlot, ApSlotType, ApNode, ApBlockData, ApStoreProjection, ApCheck } from './types.js';
 import type { Definition } from '../definition.js';
 import type { BundleContext } from '../dispatch/types.js';
-import { ApBlock, type ApBlockInit } from './block.js';
+import { ApBlock, KEPT, type ApBlockInit, type ArgKept } from './block.js';
 import { addressName, stableId } from './ids.js';
 import type { ApDocument } from './document.js';
 import { buildNamespace } from '../namespace.js';
@@ -31,6 +31,7 @@ import { storeDriverOf, storeDriverNames } from '../storeDrivers/registry.js';
 import { DEFAULT_DRIVER, phraseOf, STORE_LIFETIMES, type StoreDecl, type StoreLifetime } from '../storeDrivers/types.js';
 import { storeUsage } from '../storeDrivers/usage.js';
 import { parseTemplate, templateLayout, composeExample, SLOT_NAME, type Slot } from '../shapeCompiler.js';
+import { slotSpecsOf, type SlotSpec } from '../shapeSchema.js';
 import type { VarScope } from '../vars.js';
 import { extractPrimitive, stripPrimitives, unwrapExportFile } from '../services/text.js';
 import { renderIdentityBlock, renderGlobs, } from '../primitives.js';
@@ -165,15 +166,12 @@ export class RuleBlock extends ApBlock {
     ].join('\n');
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return {
-      ...(this.lensIn ? { lensIn: this.lensIn } : {}),
-      ...(this.shape ? { shape: this.shape } : {}),
-      ...(this.executor ? { executor: this.executor } : {}),
-      ...(this.exe ? { exe: this.exe } : {}),
-      ...(this.require ? { require: this.require } : {}),
-      ...(this.ensure ? { ensure: this.ensure } : {}),
-    };
+  protected override allArgs(): Record<string, unknown> {
+    return { lensIn: this.lensIn, shape: this.shape, executor: this.executor, exe: this.exe ?? null, require: this.require, ensure: this.ensure };
+  }
+
+  protected override argsKept(): Record<string, ArgKept> {
+    return { lensIn: KEPT.whenSet, shape: KEPT.whenSet, executor: KEPT.whenSet, exe: KEPT.whenSet, require: KEPT.whenSet, ensure: KEPT.whenSet };
   }
 
   /**
@@ -229,11 +227,12 @@ export class RoleBlock extends ApBlock {
     return block;
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return {
-      ...(this.expertise ? { expertise: this.expertise } : {}),
-      ...(this.shape ? { shape: this.shape } : {}),
-    };
+  protected override allArgs(): Record<string, unknown> {
+    return { expertise: this.expertise, shape: this.shape };
+  }
+
+  protected override argsKept(): Record<string, ArgKept> {
+    return { expertise: KEPT.whenSet, shape: KEPT.whenSet };
   }
 }
 
@@ -287,15 +286,21 @@ export class StoreBlock extends ApBlock {
     return block;
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return {
-      driver: this.storeDriver,
-      lasts: this.lasts,
-      ...(this.declaredLasts ? { declaredLasts: this.declaredLasts } : {}),
-      ...(this.storeKey ? { key: this.storeKey } : {}),
-      ...(this.shape ? { shape: this.shape } : {}),
-      slots: this.slots,
-    };
+  protected override allArgs(): Record<string, unknown> {
+    return { driver: this.storeDriver, lasts: this.lasts, declaredLasts: this.declaredLasts, key: this.storeKey, shape: this.shape, slots: this.slots };
+  }
+
+  protected override argsKept(): Record<string, ArgKept> {
+    return { declaredLasts: KEPT.whenSet, key: KEPT.whenSet, shape: KEPT.whenSet };
+  }
+
+  /** Its fields as the validator checks them. */
+  slotSpecs(): SlotSpec[] {
+    return slotSpecsOf(this.slots);
+  }
+
+  protected override derivedArgs(): Record<string, unknown> {
+    return { slotSpecs: this.slotSpecs() };
   }
 
   /** Its citation, then the command that writes to it. */
@@ -413,12 +418,13 @@ export class DimensionBlock extends ApBlock {
     return block;
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return {
-      for: this.globs,
-      ...(this.store ? { store: this.store } : {}),
-      ...(this.eachRef ? { eachRef: this.eachRef } : { each: this.each }),
-    };
+  protected override allArgs(): Record<string, unknown> {
+    return { for: this.globs, store: this.store, eachRef: this.eachRef, each: this.each };
+  }
+
+  /** `EACH` is kept as its template's reference, or else as its text. */
+  protected override argsKept(): Record<string, ArgKept> {
+    return { store: KEPT.whenSet, eachRef: KEPT.whenSet, each: (_each, args) => !args.eachRef };
   }
 
   /** Its citation, then the files it covers. */
@@ -500,13 +506,12 @@ export class DomainBlock extends ApBlock {
     return (keyword === 'WRITES' ? this.writes : this.reads).length > 0 || this.formulas.some(formula => formula.keyword === keyword);
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return {
-      ...(this.writes.length ? { writes: this.writes } : {}),
-      ...(this.reads.length ? { reads: this.reads } : {}),
-      ...(this.formulas.length ? { formulas: this.formulas } : {}),
-      ...(this.thresholds ? { thresholds: this.thresholds } : {}),
-    };
+  protected override allArgs(): Record<string, unknown> {
+    return { writes: this.writes, reads: this.reads, formulas: this.formulas, thresholds: this.thresholds };
+  }
+
+  protected override argsKept(): Record<string, ArgKept> {
+    return { writes: KEPT.whenNotEmpty, reads: KEPT.whenNotEmpty, formulas: KEPT.whenNotEmpty, thresholds: KEPT.whenSet };
   }
 
   /** The files it covers — a domain holds no rule, it only says where. */
@@ -527,7 +532,7 @@ export class DomainBlock extends ApBlock {
  * lines are a record of the plugin's template, kept as written; its chapter
  * shows them, then the commands the plugin serves it with.
  */
-export class PluginBlock extends ApBlock {
+class PluginBlock extends ApBlock {
   readonly kind: string;
   protected readonly idPrefix: string;
   /** Its lines, as a record of the plugin's template: `{ item: ['the tests pass', …] }`. */
@@ -555,7 +560,7 @@ export class PluginBlock extends ApBlock {
     return block;
   }
 
-  protected override argsJson(): Record<string, unknown> {
+  protected override allArgs(): Record<string, unknown> {
     return { fields: this.fields };
   }
 
@@ -641,16 +646,28 @@ export class TemplateBlock extends ApBlock {
     }
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    if (this.slots) {
-      return {
-        slots: this.slots,
-        ...(this.layout ? { layout: this.layout } : {}),
-        ...(this.example ? { example: this.example } : {}),
-      };
-    }
-    if (this.scalar) return { scalar: this.scalar };
-    return this.shape ? { shape: this.shape } : {};
+  protected override allArgs(): Record<string, unknown> {
+    return { slots: this.slots, layout: this.layout, example: this.example, scalar: this.scalar, shape: this.shape };
+  }
+
+  /** A template is its slots with their layout and example, or else its scalar type, or else its `AS`. */
+  protected override argsKept(): Record<string, ArgKept> {
+    return {
+      slots: KEPT.whenSet,
+      layout: (layout, args) => Boolean(args.slots && layout),
+      example: (example, args) => Boolean(args.slots && example),
+      scalar: (scalar, args) => Boolean(!args.slots && scalar),
+      shape: (shape, args) => Boolean(!args.slots && !args.scalar && shape),
+    };
+  }
+
+  /** Its slots as the validator checks them — null when it has none. */
+  slotSpecs(): SlotSpec[] | null {
+    return this.slots ? slotSpecsOf(this.slots) : null;
+  }
+
+  protected override derivedArgs(): Record<string, unknown> {
+    return { slotSpecs: this.slotSpecs() };
   }
 
   /** The slot rules as neutral checks, in order — id `<template>.<slot>.<n>`, the rule text verbatim. */
@@ -753,8 +770,12 @@ export class VarBlock extends ApBlock {
     return block;
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return { scope: this.scope, ...(this.type ? { type: this.type } : {}), declared: this.declared };
+  protected override allArgs(): Record<string, unknown> {
+    return { scope: this.scope, type: this.type, declared: this.declared };
+  }
+
+  protected override argsKept(): Record<string, ArgKept> {
+    return { type: KEPT.whenSet };
   }
 
   /** Its name and what it holds — read by name, never opened by a command. */
@@ -838,11 +859,12 @@ export class TeamBlock extends ApBlock {
     return unitIdentity(env, doc, this, { lead: words.lead, groups: [{ title: words.members, refs: this.members }] });
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return {
-      members: this.members,
-      ...(this.shared ? { shared: this.shared } : {}),
-    };
+  protected override allArgs(): Record<string, unknown> {
+    return { members: this.members, shared: this.shared };
+  }
+
+  protected override argsKept(): Record<string, ArgKept> {
+    return { shared: KEPT.whenSet };
   }
 }
 
@@ -898,11 +920,8 @@ export class MainBlock extends ApBlock {
     return unitIdentity(env, doc, this, { lead: words.lead, groups: [{ title: words.teams, refs: this.teams }, { title: words.members, refs: this.members }] });
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return {
-      members: this.members,
-      teams: this.teams,
-    };
+  protected override allArgs(): Record<string, unknown> {
+    return { members: this.members, teams: this.teams };
   }
 }
 
@@ -1004,16 +1023,12 @@ export class AgentBlock extends ApBlock {
     return block;
   }
 
-  protected override argsJson(): Record<string, unknown> {
-    return {
-      ...(this.roles.length ? { roles: this.roles } : {}),
-      ...(this.mandate ? { mandate: this.mandate } : {}),
-      ...(this.budget ? { budget: this.budget } : {}),
-      ...(this.lensIn ? { lensIn: this.lensIn } : {}),
-      ...(this.lensOut ? { lensOut: this.lensOut } : {}),
-      ...(this.shape ? { shape: this.shape } : {}),
-      ...(this.team ? { team: this.team } : {}),
-    };
+  protected override allArgs(): Record<string, unknown> {
+    return { roles: this.roles, mandate: this.mandate, budget: this.budget, lensIn: this.lensIn, lensOut: this.lensOut, shape: this.shape, team: this.team };
+  }
+
+  protected override argsKept(): Record<string, ArgKept> {
+    return { roles: KEPT.whenNotEmpty, mandate: KEPT.whenSet, budget: KEPT.whenSet, lensIn: KEPT.whenSet, lensOut: KEPT.whenSet, shape: KEPT.whenSet, team: KEPT.whenSet };
   }
 
   /** The reference to a team by its name — its one block's id, wherever that block is. */
