@@ -374,4 +374,10 @@ await import('./dashboard.test.mjs');
 // the engine's reader of the compiled JSON: each function answers as the document class member it replaces
 await import('./compiledReader.test.mjs');
 
+// the mcp adapter: the apx verbs as MCP tools over stdio, registered in .mcp.json
+await import('./mcp.test.mjs');
+
+// the markdown adapter: agents and skills as plain markdown, with their index — beside the mcp adapter in a real build
+await import('./markdownAdapter.test.mjs');
+
 console.log('All tests passed.');

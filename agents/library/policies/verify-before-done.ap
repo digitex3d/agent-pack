@@ -1,0 +1,24 @@
+# verify-before-done — no claim that work is done, fixed or passing without a proof run for that very claim
+
+EXPORT POLICY verify-before-done:
+    ABOUT    the proof a result needs before anyone reports it as done, fixed or passing
+    APPLIES  #verification, team:feature-delivery
+
+    NEVER   claim work complete, fixed or passing without fresh proof: a check of that very claim, run after the last change
+    ALWAYS  name the command that proves a claim before making it
+    ALWAYS  run that command whole
+    ALWAYS  read the full output of that command
+    NEVER   skip the exit code or a failure in that output
+    ALWAYS  state with the evidence what the output shows: the claim, or else the actual state
+    NEVER   report a status in hedged words: `should`, `probably`, `seems`
+    NEVER   imply a success that no check has shown
+    NEVER   express satisfaction with work no check has yet proven
+    NEVER   rely on an earlier run, a partial check or the check of something else — a clean lint is no proof of a build
+    NEVER   take confidence, haste or `just this once` as leave to skip the check
+    NEVER   hold a bug as fixed before a test of its original symptom passes
+    NEVER   trust a regression test never seen red without the fix, then green with it
+    NEVER   repeat an agent's success report unverified: its diff and a rerun of its check are the proof
+    NEVER   take passing tests as proof that the requirements are met: only a check of each requirement line proves it
+    ALWAYS  report every requirement the work leaves unmet
+    ALWAYS  hold a paraphrase or a hint of success as a claim
+    ALWAYS  hold a move to the next task, a hand-over or a commit proposal as a claim of success

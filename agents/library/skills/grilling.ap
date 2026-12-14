@@ -1,0 +1,70 @@
+# grilling — questions the user on a plan, a decision or an idea: every question that is ready, in one round, until none is left
+
+TEMPLATE round-question:
+    ABOUT  one question of a round, with the answer recommended for it
+    SLOTS:
+        number:       NUMBER >=1  "the question's number in the round"
+        title:        TEXT MAX_WORDS 8  "the decision the question settles"
+        question:     TEXT  "the question, with its choices when it has some"
+          MUST  word it so that `yes` accepts the recommended answer
+        recommended:  TEXT  "the recommended answer, and one line of why"
+    BODY:
+        **Q{number} — {title}**: {question}
+        recommended: {recommended}
+    :BODY
+    EXAMPLE:
+        **Q1 — Where the cache lives**: Shall the cache stay in memory, lost at each restart?
+        recommended: yes — one process reads it, and a restart is rare
+    :EXAMPLE
+
+TEMPLATE question-round:
+    ABOUT  one round of questions: every decision that can be asked now
+    SLOTS:
+        questions:  LIST <round-question> >=1  "one per decision of the frontier"
+    BODY:
+        {questions}
+    :BODY
+    EXAMPLE:
+        **Q1 — Where the cache lives**: Shall the cache stay in memory, lost at each restart?
+        recommended: yes — one process reads it, and a restart is rare
+        **Q2 — Who may clear it**: Shall only the owner of an entry clear it?
+        recommended: yes — no other caller knows when the entry is stale
+    :EXAMPLE
+
+VAR round AS question-round
+
+PROCEDURE grill:
+    ABOUT  settle the open decisions of a subject, one round of questions per request, up to a confirmed shared understanding
+    DO  lay the subject out as a tree of decisions, each one branching into those that depend on it
+    DO  record in the tree the decisions that the answers handed with the request settled
+    DO  judge which open decisions are ready to ask: the frontier, those whose prerequisites are all settled
+    DO  find in the code or the environment each fact the frontier needs
+    IF the frontier still holds a decision:
+        DO  write one question per decision of the frontier INTO round
+        DO  answer with {{round}}, for the caller to relay to the user
+    ELSE:
+        DO  answer with the shared understanding, for the user to confirm
+
+EXPORT SKILL grilling:
+    ABOUT    Questions the user relentlessly on a plan, a decision or an idea: every ready question in one round, handed back
+    APPLIES  #grilling
+    MANDATE  question the user relentlessly, round after round, until every decision of the subject is settled and shared
+
+    NEVER   put in a round a question whose answer depends on another question of that round: it belongs to a later one
+    NEVER   ask the user a fact: facts are yours to find, decisions are the user's
+    NEVER   leave a decision silently assumed
+    ALWAYS  prefer a delegate with a fresh context for the lookup of a fact
+    NEVER   call the subject settled before every branch of the tree is visited
+    NEVER   act on the subject before the user confirms the shared understanding
+
+    WHEN asked to question the user on a plan, a decision or an idea:
+        RUN  grill
+
+    WHEN asked to stress-test a plan, a decision or an idea:
+        RUN  grill
+
+    WHEN a design still has open decisions before it is planned:
+        RUN  grill
+
+    WHEN handed the user's answers to a round:
+        RUN  grill

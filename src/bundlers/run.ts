@@ -5,7 +5,7 @@ import type { Config } from '../config.js';
 import { type AdapterCtx, type AdapterPlugin, type Bundle, type EmittedFile, type Emitter, emitterFor, neutralEmitter } from '../../adapters/types.js';
 import { detectAndBuild } from './detect.js';
 import type { BuildAgentOptions } from './agent.js';
-import { apxFiles, apxChecks } from '../apx/write.js';
+import { apxFiles, apxChecks, apxLimits } from '../apx/write.js';
 import { FLOWS_DIR, flowScriptFile } from '../apx/paths.js';
 import { bundleAgentObjectFromConfig } from '../compiler/index.js';
 import type { ApDocument } from '../apdoc/document.js';
@@ -45,8 +45,7 @@ export function compiledFile(name: string, document: string, config: Config): Em
 
 /** An agent's own artifacts, from its document: its compiled file and its apx. */
 export function agentArtifacts(name: string, document: string, config: Config, ctx: AdapterCtx): EmittedFile[] {
-  const limits = { waitMax: config.wait?.max ?? null, markMax: config.mark?.max ?? null, drivers: config.drivers ?? null };
-  return [compiledFile(name, document, config), ...apxFiles(name, document, ctx.projectRoot, config.bundle.apxCompress === true, apxChecks(config, ctx.projectRoot), limits)];
+  return [compiledFile(name, document, config), ...apxFiles(name, document, ctx.projectRoot, config.bundle.apxCompress === true, apxChecks(config, ctx.projectRoot), apxLimits(config))];
 }
 
 /** The flows a document holds, as the harness's own scripts — when its adapter runs flows so. */

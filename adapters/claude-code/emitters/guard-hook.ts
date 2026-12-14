@@ -13,9 +13,9 @@
  * `permissionDecision: "deny"` stops the write. The check is the apx's
  * (`guard`, src/apx/engine.ts).
  */
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { RUNTIME_DIR, APX_DIR } from '../../../src/apx/paths.js';
+import { jsonText, readJsonObject, writeWhenChanged, type JsonObject } from '../../project-file.js';
 
 /** Where the hook's script is written, from the project root. */
 export const GUARD_HOOK = `${RUNTIME_DIR}/hooks/claude-code-guard.mjs`;
@@ -41,16 +41,15 @@ const isOurs = (entry: unknown): boolean =>
  */
 export function installGuardHook(projectRoot: string, needed: boolean): { touched: string[]; problem: string | null } {
   const file = resolve(projectRoot, SETTINGS_FILE);
-  let settings: Record<string, unknown> = {};
-  if (existsSync(file)) {
-    try {
-      const parsed = JSON.parse(readFileSync(file, 'utf-8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
-      settings = parsed;
-    } catch {
-      return { touched: [], problem: `${SETTINGS_FILE} is not a JSON object — the perimeter hook was not ${needed ? 'installed' : 'removed'}; fix the file and bundle again` };
-    }
-  } else if (!needed) return { touched: [], problem: null };
+  let read: JsonObject | null;
+  try {
+    read = readJsonObject(file);
+  } catch {
+    // The reason is the file itself, named in the problem: the build reports it.
+    return { touched: [], problem: `${SETTINGS_FILE} is not a JSON object — the perimeter hook was not ${needed ? 'installed' : 'removed'}; fix the file and bundle again` };
+  }
+  if (read === null && !needed) return { touched: [], problem: null };
+  const settings = read ?? {};
   const hooks = (settings.hooks && typeof settings.hooks === 'object' ? { ...(settings.hooks as Record<string, unknown[]>) } : {}) as Record<string, unknown[]>;
   for (const event of ['PreToolUse', 'PostToolUse']) {
     const kept = (Array.isArray(hooks[event]) ? hooks[event] : []).filter(e => !isOurs(e));
@@ -60,21 +59,9 @@ export function installGuardHook(projectRoot: string, needed: boolean): { touche
   }
   const next = { ...settings, ...(Object.keys(hooks).length > 0 ? { hooks } : {}) };
   if (Object.keys(hooks).length === 0) delete (next as Record<string, unknown>).hooks;
-  const text = `${JSON.stringify(next, null, 2)}\n`;
   const touched: string[] = [];
-  if (!existsSync(file) || readFileSync(file, 'utf-8') !== text) {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
-    touched.push(SETTINGS_FILE);
-  }
-  if (needed) {
-    const script = resolve(projectRoot, GUARD_HOOK);
-    if (!existsSync(script) || readFileSync(script, 'utf-8') !== guardHookScript()) {
-      mkdirSync(dirname(script), { recursive: true });
-      writeFileSync(script, guardHookScript());
-      touched.push(GUARD_HOOK);
-    }
-  }
+  if (writeWhenChanged(file, jsonText(next))) touched.push(SETTINGS_FILE);
+  if (needed && writeWhenChanged(resolve(projectRoot, GUARD_HOOK), guardHookScript())) touched.push(GUARD_HOOK);
   return { touched, problem: null };
 }
 

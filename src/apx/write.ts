@@ -5,15 +5,15 @@
  * configured: the apx is agent-pack's standard output. Adapters only choose
  * what goes into their harness: a pointer to the apx, or the complete `.md`.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PACKAGE_ROOT, JUDGE_LOCK_DEFAULT, packageVersion, type Config } from '../config.js';
 import type { EmittedFile } from '../../adapters/types.js';
-import { apxFile, payloadFor, packPayload, storeSections, unitApxFile, type ApxLimits, type ApxPayload, type Held, type UnitSection } from './payload.js';
+import { apxFile, payloadFor, storeSections, unitApxFile, type ApxLimits, type ApxPayload, type Held, type UnitSection } from './payload.js';
 import { unitHolds } from './unit.js';
-import { Pack } from './pack.js';
 import type { ApxChecks } from './engine.js';
 import { JudgeLock } from '../judge/lock.js';
+import { FORMULAS, fill } from '../formulas.js';
 
 import { APX_DIR, apxPath } from './paths.js';
 
@@ -27,36 +27,43 @@ let engine: string | null = null;
 export function apxFiles(agent: string, document: string, projectRoot: string, compress: boolean, checks: ApxChecks | null = null, limits: ApxLimits = {}): EmittedFile[] {
   engine ??= readFileSync(resolve(PACKAGE_ROOT, 'dist/apx-engine.js'), 'utf-8');
   return [
-    { path: resolve(projectRoot, apxPath(agent)), content: apxFile(engine, document, packageVersion(), compress, checks, limits, agent) },
+    { path: resolve(projectRoot, apxPath(agent)), content: apxFile(engine, apxPayload(document, checks, limits), compress, agent) },
     { path: resolve(projectRoot, APX_DIR, 'package.json'), content: '{ "type": "commonjs" }\n' },
   ];
 }
 
 /**
  * A unit's `.apx`, `.agent-pack/apx/<unit>.apx` — the main's or a team's: the
- * engine once, the unit's section, and the store: its own document (`own`,
- * the document of its flows, when it has one) and the document of everything
- * it holds, read back from the apx each one has just been given — every block
- * once. What the build wrote no apx for fails it.
+ * engine once, the unit's section, and the store: its own document (the
+ * document of its flows) and the document of everything it holds, taken from
+ * `documents` — the documents this build compiled, by name — every block
+ * once. A unit holding what the build has no document for — what failed to
+ * build — fails, and its apx is left as it was.
  */
-export function unitApxFiles(unit: UnitSection, projectRoot: string, own: ApxPayload | null = null, compress = false): EmittedFile[] {
+export function unitApxFiles(unit: UnitSection, projectRoot: string, documents: ReadonlyMap<string, string>, config: Config): EmittedFile[] {
   engine ??= readFileSync(resolve(PACKAGE_ROOT, 'dist/apx-engine.js'), 'utf-8');
-  const held: Held[] = unitHolds(unit).map(name => {
-    const path = resolve(projectRoot, apxPath(name));
-    if (!existsSync(path)) throw new Error(`the ${unit.kind} ${unit.name} holds ${name}, which has no apx — its build failed: fix it, then bundle again`);
-    const pack = Pack.fromFile(path);
-    try {
-      return { name, payload: packPayload(pack) };
-    } finally {
-      pack.close();
-    }
+  const checks = apxChecks(config, projectRoot);
+  const limits = apxLimits(config);
+  const ownDocument = documents.get(unit.name);
+  if (ownDocument === undefined) throw new Error(FORMULAS.messages.unit.ownFailed);
+  const own: Held = { name: '', payload: apxPayload(ownDocument, checks, limits) };
+  const heldNames = unitHolds(unit);
+  const held: Held[] = heldNames.map(name => {
+    const document = documents.get(name);
+    if (document === undefined) throw new Error(fill(FORMULAS.messages.unit.heldFailed, { kind: unit.kind, unit: unit.name, name }));
+    return { name, payload: apxPayload(document, checks, limits) };
   });
-  return [{ path: resolve(projectRoot, apxPath(unit.name)), content: unitApxFile(engine, packageVersion(), unit, storeSections([...(own ? [{ name: '', payload: own }] : []), ...held], compress)) }];
+  return [{ path: resolve(projectRoot, apxPath(unit.name)), content: unitApxFile(engine, packageVersion(), unit, storeSections([own, ...held], config.bundle.apxCompress === true)) }];
 }
 
-/** The payload of a unit's own document, as every apx's is made. */
-export function unitPayload(document: string, checks: ApxChecks | null = null, limits: ApxLimits = {}): ApxPayload {
+/** The payload of a document an apx holds — an agent's, a unit's own or one it holds: the one way every apx's is made. */
+function apxPayload(document: string, checks: ApxChecks | null = null, limits: ApxLimits = {}): ApxPayload {
   return payloadFor(document, { agentPackVersion: packageVersion(), checks, limits });
+}
+
+/** What every apx records of the config's limits: `wait.max`, `mark.max`, and the store drivers its engine imports again. */
+export function apxLimits(config: Config): ApxLimits {
+  return { waitMax: config.wait?.max ?? null, markMax: config.mark?.max ?? null, drivers: config.drivers ?? null };
 }
 
 /**

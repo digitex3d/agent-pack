@@ -8,7 +8,7 @@ import type { AdapterCtx, AdapterPlugin, EmittedFile } from '../../adapters/type
 import { agentArtifacts, bundleAndEmit, compiledFile, unitDocument } from '../bundlers/run.js';
 import { corpusOf, withCorpus } from '../dashboard.js';
 import { ApDocument } from '../apdoc/document.js';
-import { FORMULAS } from '../formulas.js';
+import { FORMULAS, fill } from '../formulas.js';
 import { orphanPrograms } from '../executor.js';
 import { emitProjectContext, ensureProjectPointers, AGENTS_MD } from '../projectContext.js';
 import { readMainFile } from '../services/mainMetadata.js';
@@ -24,8 +24,7 @@ import { prettyReporter } from '../../reporters/pretty/index.js';
 import { banner } from '../../reporters/pretty/logo.js';
 import { colorOn } from '../../adapters/acp/ansi.js';
 import { apxPath, binPath } from '../apx/paths.js';
-import { unitApxFiles, unitPayload, apxChecks } from '../apx/write.js';
-import { unitAgents } from '../apx/unit.js';
+import { unitApxFiles } from '../apx/write.js';
 import type { UnitSection } from '../apx/payload.js';
 import { buildExecutable, bunInstalled } from './executable.js';
 
@@ -205,8 +204,6 @@ export async function bundleAllOnce(
   // claim is a configuration error.
   const shared = resolve(ctx.projectRoot, '.agent-pack') + sep;
 
-  /** The agents whose build failed: the main carries them as their last apx has them. */
-  const failed = new Set<string>();
   /** Each agent's document, as the first adapter compiled it — the one its apx holds. */
   const agentDocuments = new Map<string, string>();
   /** The files under `.agent-pack/` — an agent's apx and compiled document among them — written once, after the dashboards are weighed over the project. */
@@ -243,7 +240,6 @@ export async function bundleAllOnce(
         }
       } catch (err) {
         report.failed(err, `agent ${agent.name} on ${adapter.name}`);
-        failed.add(agent.name);
         totalErrors++;
       }
     }
@@ -275,6 +271,7 @@ export async function bundleAllOnce(
     report.failed(err, FORMULAS.messages.dashboard.weighFailed);
     totalErrors++;
   }
+  for (const [name, document] of weighed?.agents ?? []) agentDocuments.set(name, document);
   for (const [name, document] of weighed?.units ?? []) unitDocuments.set(name, document);
   for (const file of pending) {
     const content = weighed?.files.get(file.path) ?? file.content;
@@ -340,32 +337,32 @@ export async function bundleAllOnce(
     totalErrors++;
   }
 
-  // The units' apx — the main's and each team's: the engine once, what the unit is, and the image of every agent it holds.
-  // The teams first: the main holds each team's apx image.
+  // The units' apx — the main's and each team's: the engine once, what the unit is, and the document of everything it holds,
+  // as this build compiled it — the main holds each team's.
   const units: UnitSection[] = [...teamUnits];
   if (held && project) {
     const { main } = project;
     units.push({ kind: 'main', name: main.name, about: main.about, version: main.version, ...held.held, text: `${project.content.trim()}\n\n${held.content.trim()}\n` });
   }
   const agentNames = new Set(queue.map(queued => queued.name));
-  const limits = { waitMax: config.wait?.max ?? null, markMax: config.mark?.max ?? null, drivers: config.drivers ?? null };
-  for (const section of units) {
+  // A unit called like an agent would share its apx and its name among the documents: no unit is written.
+  const clash = units.find(section => agentNames.has(section.name));
+  if (clash) {
+    const values = { kind: clash.kind, unit: clash.name, path: apxPath(clash.name) };
+    report.failed(new Error(fill(FORMULAS.messages.unit.calledLikeAgent, values)), fill(FORMULAS.messages.unit.writing, values));
+    totalErrors++;
+  }
+  /** Every document a unit's apx holds — an agent's, a team's, the unit's own — as this build compiled and weighed it. */
+  const documents = new Map([...agentDocuments, ...unitDocuments]);
+  for (const section of clash ? [] : units) {
     try {
-      if (agentNames.has(section.name)) throw new Error(`the ${section.kind} ${section.name} is called like an agent — both would be ${apxPath(section.name)}: rename one`);
-      for (const agent of unitAgents(section).filter(agentName => failed.has(agentName))) {
-        report.info(`${agent} failed to build: the ${section.kind} ${section.name} carries it as its last apx has it`);
-      }
-      // A team's own document — its flows, by the one compiler — is its apx's own image.
-      const document = unitDocuments.get(section.name);
-      if (document === undefined) throw new Error(`its document failed to build — fix it, then bundle again`);
-      const own = document === undefined ? null : unitPayload(document, apxChecks(config, ctx.projectRoot), limits);
-      writeFiles(unitApxFiles(section, ctx.projectRoot, own, config.bundle.apxCompress === true));
+      writeFiles(unitApxFiles(section, ctx.projectRoot, documents, config));
       if (executable?.name === section.name) {
         await unitExecutable(section, executable.target, ctx.projectRoot, config);
         report.info(`${section.name} → ${binPath(section.name, executable.target)}`);
       }
     } catch (err) {
-      report.failed(err, `to write the apx of the ${section.kind} ${section.name}`);
+      report.failed(err, fill(FORMULAS.messages.unit.writing, { kind: section.kind, unit: section.name }));
       totalErrors++;
     }
   }
@@ -397,9 +394,10 @@ function keepFirstDocument(documents: Map<string, string>, name: string, structu
   if (structure && !documents.has(name)) documents.set(name, structure.asJson());
 }
 
-/** The documents weighed over the project: the files that carry them, by path — an agent's apx and compiled document, a unit's compiled document — and each unit's document. */
+/** The documents weighed over the project: the files that carry them, by path — an agent's apx and compiled document, a unit's compiled document — and each agent's and each unit's document. */
 interface Weighed {
   files: Map<string, string>;
+  agents: Map<string, string>;
   units: Map<string, string>;
 }
 
@@ -413,12 +411,13 @@ function weighOverProject(agentDocuments: Map<string, string>, unitDocuments: Ma
   const agents = parsed(agentDocuments);
   const units = parsed(unitDocuments);
   const corpus = corpusOf([...agents.values(), ...units.values()]);
+  const weighedAgents = new Map([...agents].map(([name, document]) => [name, withCorpus(document, corpus)]));
   const weighedUnits = new Map([...units].map(([name, document]) => [name, withCorpus(document, corpus)]));
   const files = [
-    ...[...agents].flatMap(([name, document]) => agentArtifacts(name, withCorpus(document, corpus), config, context)),
+    ...[...weighedAgents].flatMap(([name, document]) => agentArtifacts(name, document, config, context)),
     ...[...weighedUnits].map(([name, document]) => compiledFile(name, document, config)),
   ];
-  return { files: new Map(files.map(file => [file.path, file.content])), units: weighedUnits };
+  return { files: new Map(files.map(file => [file.path, file.content])), agents: weighedAgents, units: weighedUnits };
 }
 
 /** Compile a unit's apx into its executable — when Bun fails on the main's, AGENTS.md goes back to the apx it can run; then it throws. */

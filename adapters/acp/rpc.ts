@@ -5,8 +5,13 @@ import type { ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { errorMessage } from '../../src/errors.js';
 
-/** JSON-RPC error codes the client answers with, or reads. */
-export const RPC = { methodNotFound: -32601, invalidParams: -32602, internal: -32603, authRequired: -32000 } as const;
+/** The JSON-RPC revision every message names, in its `jsonrpc` member. */
+export const JSONRPC_VERSION = '2.0';
+
+/** JSON-RPC error codes the ACP client and the MCP server answer with, or read. */
+export const RPC = {
+  parseError: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602, internal: -32603, authRequired: -32000,
+} as const;
 
 /** A JSON-RPC error, as a request is answered with — or as the server answered one. */
 export class RpcError extends Error {
@@ -38,13 +43,13 @@ export class Connection {
     const id = ++this.next;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.send({ jsonrpc: '2.0', id, method, params });
+      this.send({ jsonrpc: JSONRPC_VERSION, id, method, params });
     });
   }
 
   /** A notification: no answer awaited. */
   notify(method: string, params: Params): void {
-    this.send({ jsonrpc: '2.0', method, params });
+    this.send({ jsonrpc: JSONRPC_VERSION, method, params });
   }
 
   private send(message: Params): void {
@@ -63,8 +68,8 @@ export class Connection {
 
   private answer(id: unknown, method: string, params: Params): void {
     this.onRequest(method, params).then(
-      result => this.send({ jsonrpc: '2.0', id, result: result ?? null }),
-      (e: unknown) => this.send({ jsonrpc: '2.0', id, error: { code: e instanceof RpcError ? e.code : RPC.internal, message: errorMessage(e) } }),
+      result => this.send({ jsonrpc: JSONRPC_VERSION, id, result: result ?? null }),
+      (e: unknown) => this.send({ jsonrpc: JSONRPC_VERSION, id, error: { code: e instanceof RpcError ? e.code : RPC.internal, message: errorMessage(e) } }),
     );
   }
 

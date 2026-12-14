@@ -130,80 +130,7 @@ try {
   assert.deepEqual(all.teams.sort(), ['crew', 'idle']);
   assert.deepEqual(all.standalones.sort(), ['loner', 'solo']);
 
-  // --- the main's apx: the engine once, the main's section, an image per agent; `<main> <agent> <verb>` ---
-  const repoApx = join(prevCwd, '.agent-pack', 'apx');
-  if (existsSync(join(repoApx, 'designer.apx')) && existsSync(join(repoApx, 'explorer.apx')) && existsSync(join(prevCwd, '.agent-pack', 'compiled', 'delivery.ap.json'))) {
-    const { unitApxFiles } = await import('../dist/src/apx/write.js');
-    const { spawnSync } = await import('node:child_process');
-    const project = join(tmp, 'apxproj');
-    mkdirSync(join(project, '.agent-pack', 'apx'), { recursive: true });
-    for (const a of ['designer', 'explorer']) writeFileSync(join(project, '.agent-pack', 'apx', `${a}.apx`), readFileSync(join(repoApx, `${a}.apx`)));
-    writeFileSync(join(project, '.agent-pack', 'apx', 'package.json'), '{ "type": "commonjs" }\n');
-    const section = { kind: 'main', name: 'orfeo', about: 'the company', version: '0.1.0', teams: [{ name: 'delivery', about: 'delivers', members: ['explorer'] }], members: [{ name: 'designer', about: 'designs' }], text: '# Policies\n\nthe rules' };
-    // a team's apx is a unit too: its members inside, its own text — built first, the main holds it
-    const team = { kind: 'team', name: 'delivery', about: 'delivers', version: '', teams: [{ name: 'delivery', about: 'delivers', members: ['explorer'] }], members: [], text: '# Flows\n\nthe flows' };
-    const { unitPayload } = await import('../dist/src/apx/write.js');
-    const teamDocument = readFileSync(join(prevCwd, '.agent-pack', 'compiled', 'delivery.ap.json'), 'utf-8');
-    const [teamFile] = unitApxFiles(team, project, unitPayload(teamDocument));
-    writeFileSync(teamFile.path, teamFile.content);
-    const [file] = unitApxFiles(section, project);
-    assert.equal(file.path, join(project, '.agent-pack', 'apx', 'orfeo.apx'), 'named after the main');
-    writeFileSync(file.path, file.content);
-    const run = (...args) => spawnSync(process.execPath, ['.agent-pack/apx/orfeo.apx', ...args], { cwd: project, encoding: 'utf-8' });
-    const own = (agent, ...args) => spawnSync(process.execPath, [`.agent-pack/apx/${agent}.apx`, ...args], { cwd: project, encoding: 'utf-8' });
-    const start = run('start');
-    assert.equal(start.status, 0, start.stdout + start.stderr);
-    assert.ok(start.stdout.startsWith('# Policies\n\nthe rules'), 'start prints the main');
-    assert.ok(run().stdout === start.stdout, 'no verb is start');
-    assert.ok(/team delivery — delivers\n {2}explorer\nagents\n {2}designer — designs/.test(run('ls').stdout), run('ls').stdout);
-    assert.ok(/^orfeo 0\.1\.0 — built /.test(run('version').stdout));
-    for (const agent of ['designer', 'explorer']) {
-      const through = run(agent, 'ls');
-      assert.equal(through.status, 0, through.stdout + through.stderr);
-      const mine = `node .agent-pack/apx/orfeo.apx ${agent}`;
-      assert.ok(run(agent, 'start').stdout.includes(mine), `${agent}'s commands go through the main`);
-      assert.equal(through.stdout.replaceAll(mine, 'CMD'), own(agent, 'ls').stdout.replaceAll(`node .agent-pack/apx/${agent}.apx`, 'CMD'), `${agent} answers as its own apx`);
-    }
-    // the commands the compiler wrote for an agent's own apx go through the main that serves it
-    const { throughUnit } = await import('../dist/src/apx/unit.js');
-    const through = throughUnit(section, 'M');
-    assert.equal(through('run `node .agent-pack/apx/explorer.apx flow flw-1` then `node .agent-pack/apx/designer.apx get x`'), 'run `M explorer flow flw-1` then `M designer get x`');
-    assert.equal(through('`node .agent-pack/apx/other.apx scope`'), '`node .agent-pack/apx/other.apx scope`', 'an agent the main does not hold keeps its own apx');
-    // the main's executable answers as its apx does, its commands named after it
-    const { bunInstalled, buildExecutable } = await import('../dist/src/commands/executable.js');
-    if (bunInstalled()) {
-      const bin = buildExecutable('orfeo', project);
-      assert.ok(bin.endsWith(join('.agent-pack', 'bin', 'orfeo')));
-      const fromBin = spawnSync(bin, ['designer', 'start'], { cwd: project, encoding: 'utf-8' });
-      assert.equal(fromBin.status, 0, fromBin.stdout + fromBin.stderr);
-      assert.equal(fromBin.stdout.replaceAll('.agent-pack/bin/orfeo', 'M'), run('designer', 'start').stdout.replaceAll('node .agent-pack/apx/orfeo.apx', 'M'), 'the executable is the main');
-      assert.equal(spawnSync(bin, ['ls'], { cwd: project, encoding: 'utf-8' }).stdout.replaceAll('.agent-pack/bin/orfeo', 'M'), run('ls').stdout.replaceAll('node .agent-pack/apx/orfeo.apx', 'M'));
-      console.log('main: executable tested.');
-    }
-    const none = run('nobody', 'ls');
-    assert.equal(none.status, 2);
-    assert.ok(none.stdout.includes("no agent 'nobody' in this main"), none.stdout);
-    // the team answers `<team> <member> <verb>`
-    const runTeam = (...args) => spawnSync(process.execPath, ['.agent-pack/apx/delivery.apx', ...args], { cwd: project, encoding: 'utf-8' });
-    assert.ok(runTeam('start').stdout.startsWith('# Flows\n\nthe flows'));
-    assert.ok(runTeam('start').stdout.includes('every agent of the team answers through it'));
-    assert.ok(runTeam('help').stdout.includes('the team: its routing and its flows'), runTeam('help').stdout);
-    assert.equal(runTeam('explorer', 'ls').stdout.replaceAll('node .agent-pack/apx/delivery.apx explorer', 'CMD'), own('explorer', 'ls').stdout.replaceAll('node .agent-pack/apx/explorer.apx', 'CMD'));
-    // its own document serves its flows: the same id as a member served before, every agent reached through the team
-    const flows = runTeam('ls', 'kind=flow').stdout;
-    assert.ok(flows.includes('flw-a46c9499') && flows.includes('flw-43a7bdeb'), flows);
-    const got = runTeam('get', 'flw-a46c9499');
-    assert.equal(got.status, 0, got.stdout + got.stderr);
-    assert.ok(got.stdout.includes('[node .agent-pack/apx/delivery.apx explorer scope]'), got.stdout);
-    assert.ok(run('delivery', 'get', 'flw-a46c9499').stdout.includes('[node .agent-pack/apx/orfeo.apx explorer scope]'), 'through the main, the main reaches the agent');
-    assert.ok(runTeam('designer', 'ls').stdout.includes("unknown verb 'designer'"), 'a team holds its members only: any other word is its own document\'s');
-    rmSync(join(project, '.agent-pack', 'apx', 'designer.apx'));
-    assert.throws(() => unitApxFiles(section, project), /the main orfeo holds designer, which has no apx/);
-  } else {
-    console.log('main: no apx of designer and explorer in this checkout — the main apx was not run.');
-  }
-
-  // --- the main's flows: its own document, by the one compiler, served by its apx ---
+  // --- the main's apx and its flows: its own document, by the one compiler, served by its apx; a team's apx, its members inside ---
   {
     const proj = join(tmp, 'flows');
     const A = join(proj, 'agents');
@@ -212,7 +139,7 @@ try {
     write(join(A, 'standalone', 'designer.ap'), agent('designer', 'designs pages'));
     write(join(A, 'teams', 'crew', 'builder.ap'), agent('builder', 'builds'));
     write(join(A, 'teams', 'crew', 'crew.ap'), teamSource('crew', ['builder'], ['ABOUT  a crew', '', 'WHEN asked to build:', '    RUN build', '', 'FLOW build:', '    STEP build it:', '        DELEGATE build it BY builder']));
-    write(join(proj, 'orfeo.ap'), ['# orfeo', '', ...mainOf(['ABOUT    the company', 'TEAMS    crew', 'MEMBER   designer', '',
+    write(join(proj, 'orfeo.ap'), ['# orfeo', '', ...mainOf(['ABOUT    the company', 'VERSION  0.1.0', 'TEAMS    crew', 'MEMBER   designer', '',
       'WHEN asked to ship a feature:', '    RUN ship', '', 'FLOW ship:', '    STEP build it:', '        DELEGATE build the feature BY crew', '    STEP design it:', '        DELEGATE design its page BY designer'])]);
     const before = process.cwd();
     process.chdir(proj);
@@ -223,6 +150,61 @@ try {
       assert.ok(await bundleAllOnce(cfg, cfg.adapters, { projectRoot: proj, outputDir: cfg.outputDir }), 'bundle all is clean');
       const { spawnSync } = await import('node:child_process');
       const orfeo = (...args) => spawnSync(process.execPath, ['.agent-pack/apx/orfeo.apx', ...args], { cwd: proj, encoding: 'utf-8' });
+      const own = (name, ...args) => spawnSync(process.execPath, [`.agent-pack/apx/${name}.apx`, ...args], { cwd: proj, encoding: 'utf-8' });
+      // the main's apx: named after it, the engine once, its section, everything it holds — `<main> <agent> <verb>`
+      const start = orfeo('start');
+      assert.equal(start.status, 0, start.stdout + start.stderr);
+      assert.equal(orfeo().stdout, start.stdout, 'no verb is start');
+      assert.ok(/team crew — a crew\n {2}builder\nagents\n {2}designer — designs pages/.test(orfeo('ls').stdout), orfeo('ls').stdout);
+      assert.ok(/^orfeo 0\.1\.0 — built /.test(orfeo('version').stdout), orfeo('version').stdout);
+      for (const name of ['designer', 'builder']) {
+        const through = orfeo(name, 'ls');
+        assert.equal(through.status, 0, through.stdout + through.stderr);
+        const mine = `node .agent-pack/apx/orfeo.apx ${name}`;
+        assert.ok(orfeo(name, 'start').stdout.includes(mine), `${name}'s commands go through the main`);
+        assert.equal(through.stdout.replaceAll(mine, 'CMD'), own(name, 'ls').stdout.replaceAll(`node .agent-pack/apx/${name}.apx`, 'CMD'), `${name} answers as its own apx`);
+      }
+      const none = orfeo('nobody', 'ls');
+      assert.equal(none.status, 2);
+      assert.ok(none.stdout.includes("unknown verb 'nobody'"), 'a word the main holds no agent for is its own document\'s verb');
+      // the commands the compiler wrote for an agent's own apx go through the main that serves it
+      const { Pack } = await import('../dist/src/apx/pack.js');
+      const unitOf = name => {
+        const unitPack = Pack.fromFile(join(proj, '.agent-pack', 'apx', `${name}.apx`));
+        try {
+          return unitPack.json('unit', '');
+        } finally {
+          unitPack.close();
+        }
+      };
+      const section = unitOf('orfeo');
+      const { throughUnit } = await import('../dist/src/apx/unit.js');
+      const throughMain = throughUnit(section, 'M');
+      assert.equal(throughMain('run `node .agent-pack/apx/builder.apx flow flw-1` then `node .agent-pack/apx/designer.apx get x`'), 'run `M builder flow flw-1` then `M designer get x`');
+      assert.equal(throughMain('`node .agent-pack/apx/other.apx scope`'), '`node .agent-pack/apx/other.apx scope`', 'an agent the main does not hold keeps its own apx');
+      // the main's executable answers as its apx does, its commands named after it
+      const { bunInstalled, buildExecutable } = await import('../dist/src/commands/executable.js');
+      if (bunInstalled()) {
+        const bin = buildExecutable('orfeo', proj);
+        assert.ok(bin.endsWith(join('.agent-pack', 'bin', 'orfeo')));
+        const fromBin = spawnSync(bin, ['designer', 'start'], { cwd: proj, encoding: 'utf-8' });
+        assert.equal(fromBin.status, 0, fromBin.stdout + fromBin.stderr);
+        assert.equal(fromBin.stdout.replaceAll('.agent-pack/bin/orfeo', 'M'), orfeo('designer', 'start').stdout.replaceAll('node .agent-pack/apx/orfeo.apx', 'M'), 'the executable is the main');
+        assert.equal(spawnSync(bin, ['ls'], { cwd: proj, encoding: 'utf-8' }).stdout.replaceAll('.agent-pack/bin/orfeo', 'M'), orfeo('ls').stdout.replaceAll('node .agent-pack/apx/orfeo.apx', 'M'));
+        console.log('main: executable tested.');
+      }
+      // the team answers `<team> <member> <verb>`, and holds its members only
+      const crew = (...args) => own('crew', ...args);
+      assert.ok(crew('start').stdout.includes('Your members — each answers through its own command:\n- `builder` — builds [node .agent-pack/apx/crew.apx builder start]'), crew('start').stdout);
+      assert.ok(crew('help').stdout.includes('the team: its routing and its flows'), crew('help').stdout);
+      assert.equal(crew('builder', 'ls').stdout.replaceAll('node .agent-pack/apx/crew.apx builder', 'CMD'), own('builder', 'ls').stdout.replaceAll('node .agent-pack/apx/builder.apx', 'CMD'));
+      assert.ok(crew('designer', 'ls').stdout.includes("unknown verb 'designer'"), 'a team holds its members only: any other word is its own document\'s');
+      // a unit's apx is made from the documents the build compiled: one it holds and has no document of fails it
+      const { unitApxFiles } = await import('../dist/src/apx/write.js');
+      const documents = new Map(['orfeo', 'crew', 'designer', 'builder'].map(name => [name, readFileSync(join(proj, '.agent-pack', 'compiled', `${name}.ap.json`), 'utf-8')]));
+      assert.equal(unitApxFiles(section, proj, documents, cfg)[0].path, join(proj, '.agent-pack', 'apx', 'orfeo.apx'), 'named after the main');
+      documents.delete('designer');
+      assert.throws(() => unitApxFiles(section, proj, documents, cfg), /the main orfeo holds designer, which failed to build: its apx is left as it was/);
       const flows = orfeo('ls', 'kind=flow').stdout;
       const id = /flw-[0-9a-f]{8}/.exec(flows)?.[0];
       assert.ok(id && flows.includes('ship'), `the main's flow is a block of its own document:\n${flows}`);
@@ -235,9 +217,13 @@ try {
       assert.ok(root.includes('- `designer` — designs pages [node .agent-pack/apx/orfeo.apx designer start]') && root.includes('- `crew` — a crew [node .agent-pack/apx/orfeo.apx crew start]') && root.includes('When asked to ship a feature:\n    Run the flow `ship`'), root);
       assert.ok(orfeo('start').stdout.includes(`Run the flow \`ship\` (${id})`), 'its start is its whole definition, as an agent\'s is: the routing names the flow by its id');
       assert.ok(orfeo('crew', 'ls', 'kind=flow').stdout.includes('build'), "a team's flows stay the team's, reached through the main");
+      const crewFlow = /flw-[0-9a-f]{8}/.exec(crew('ls', 'kind=flow').stdout)?.[0];
+      const crewGot = crew('get', crewFlow);
+      assert.equal(crewGot.status, 0, crewGot.stdout + crewGot.stderr);
+      assert.ok(crewGot.stdout.includes('[node .agent-pack/apx/crew.apx builder scope]'), `the team's own flow reaches its member through it:\n${crewGot.stdout}`);
+      assert.ok(orfeo('crew', 'get', crewFlow).stdout.includes('[node .agent-pack/apx/orfeo.apx builder scope]'), 'through the main, the main reaches the agent');
       for (const a of ['designer', 'builder']) assert.ok(!spawnSync(process.execPath, [`.agent-pack/apx/${a}.apx`, 'ls', 'kind=flow'], { cwd: proj, encoding: 'utf-8' }).stdout.includes('flw-'), `${a} holds no flow`);
       // one id, one block, one definition: the pack is a store of blocks, a document its view
-      const { Pack } = await import('../dist/src/apx/pack.js');
       const { storeSections, packPayload, viewHolding } = await import('../dist/src/apx/payload.js');
       const pack = Pack.fromFile(join(proj, '.agent-pack', 'apx', 'orfeo.apx'));
       try {
@@ -264,6 +250,34 @@ try {
       } finally {
         pack.close();
       }
+      // an agent that fails to build leaves whole the apx of every unit that holds it, and the build says so
+      const apxOf = unit => readFileSync(join(proj, '.agent-pack', 'apx', `${unit}.apx`), 'utf-8');
+      const mainBefore = apxOf('orfeo');
+      write(join(A, 'standalone', 'designer.ap'), ['EXPORT AGENT designer AS missing-role:', '    ABOUT    designs pages']);
+      const { useReporter, plainReporter } = await import('../dist/src/report.js');
+      const failures = [];
+      useReporter({ ...plainReporter, failed: (error, subject) => failures.push(`${subject}: ${error instanceof Error ? error.message : error}`) });
+      try {
+        assert.equal(await bundleAllOnce(cfg, cfg.adapters, { projectRoot: proj, outputDir: cfg.outputDir }), false, 'the build fails');
+      } finally {
+        useReporter(plainReporter);
+      }
+      assert.equal(apxOf('orfeo'), mainBefore, "the main's apx is left as it was");
+      assert.ok(failures.includes('to write the apx of the main orfeo: the main orfeo holds designer, which failed to build: its apx is left as it was — fix designer, then bundle again'), failures.join('\n'));
+      assert.ok(!failures.some(line => line.includes('crew')), `a unit that does not hold it is written:\n${failures.join('\n')}`);
+      write(join(A, 'standalone', 'designer.ap'), agent('designer', 'designs pages'));
+      // a unit called like an agent fails the build once, before any unit's apx is written
+      const clashing = write(join(A, 'standalone', 'crew.ap'), agent('crew', 'clashes with the team'));
+      failures.length = 0;
+      useReporter({ ...plainReporter, failed: (error, subject) => failures.push(`${subject}: ${error instanceof Error ? error.message : error}`) });
+      try {
+        assert.equal(await bundleAllOnce(cfg, cfg.adapters, { projectRoot: proj, outputDir: cfg.outputDir }), false, 'the build fails');
+      } finally {
+        useReporter(plainReporter);
+        rmSync(clashing);
+      }
+      assert.deepEqual(failures.filter(line => line.includes('called like an agent')), [`to write the apx of the team crew: the team crew is called like an agent — both would be .agent-pack/apx/crew.apx: rename one`], failures.join('\n'));
+      assert.equal(apxOf('orfeo'), mainBefore, "no unit's apx is written");
     } finally {
       process.chdir(before);
     }

@@ -32,7 +32,8 @@
   },
   "exports": {
     ".": "./dist/index.js",
-    "./adapters/*": "./dist/adapters/*/index.js"
+    "./adapters/*": "./dist/adapters/*/index.js",
+    "./adapters/mcp/server": "./dist/adapters/mcp/server.js"
   },
   "dependencies": {
     "chokidar": "^5.0.0"

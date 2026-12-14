@@ -1,0 +1,168 @@
+# plan-writing — turns an agreed design into an implementation plan: the decisions an implementer cannot make alone, task by task
+
+TEMPLATE plan-task:
+    ABOUT  one task of a plan: the smallest unit with its own test cycle, worth a reviewer's gate
+    SLOTS:
+        number:    NUMBER >=1  "the task's place in the order of execution"
+        title:     TEXT MAX_WORDS 10  "the deliverable of the task, testable on its own"
+        files:     TEXT  "each file as create, change or test, by its exact path — a changed one with its lines"
+        consumes:  TEXT  "what it uses from earlier tasks, by exact signature, or `nothing`"
+        produces:  TEXT  "what later tasks rely on: exact names, parameter and return types, or `nothing`"
+          MUST  say it here once: the implementer of another task learns these names from this line alone
+        steps:     TEXT  "the steps in order, one per line"
+          MUST  hold one action per step, with the result that shows it done
+          MUST  order them test first: the failing test, its run, the code, its run
+          MUST  let the implementer write exactly one reasonable thing from each step
+          MUST  give a test step the test's name and its assertions as code, with the design's exact values
+          MUST  give a code step the exact signature, its file and the values the design fixes
+          MUST  give a verification step the command to run and the output that means it passed
+          MUST  add one line on the approach where the signature and the test leave a choice
+    BODY:
+        ### Task {number} — {title}
+        files: {files}
+        consumes: {consumes}
+        produces: {produces}
+        steps:
+        {steps}
+    :BODY
+    EXAMPLE:
+        ### Task 1 — The --since option parsed into a date
+        files: change src/cli/options.ts:40-58; test test/options.test.mjs
+        consumes: nothing
+        produces: `parseSince(raw: string, today: Date): Date`, exported from src/cli/options.ts
+        steps:
+        1. write the test `parseSince reads a number of days`: `parseSince('7d', new Date('2026-03-10'))` equals `new Date('2026-03-03')`
+        2. write the test `parseSince rejects an empty value`: `parseSince('', today)` throws `--since needs a date or a number of days`
+        3. run `node --test test/options.test.mjs` — it fails with `parseSince is not a function`
+        4. write `parseSince(raw: string, today: Date): Date` in src/cli/options.ts
+        5. run `node --test test/options.test.mjs` — it prints `pass 2`, `fail 0`
+    :EXAMPLE
+
+TEMPLATE work-plan:
+    ABOUT  the plan of one piece of work, complete for an implementer who saw neither the codebase nor the design
+    SLOTS:
+        name:          TEXT MAX_WORDS 8  "the feature the plan implements"
+        goal:          TEXT MAX_WORDS 25  "what the plan builds, in one sentence"
+        architecture:  TEXT MAX_WORDS 60  "the approach, in two or three sentences"
+        stack:         TEXT MAX_WORDS 20  "the technologies and libraries the work rests on"
+        design:        TEXT MAX_WORDS 15  "where the design it implements is: the implementer reads both"
+        constraints:   TEXT  "the project-wide requirements of the design, one per line: every task includes them"
+          MUST  copy each exact value word for word from the design
+        review-focus:  TEXT  "the inputs or failure modes the design implies and no task tested, one per line, or `none found`"
+          MUST  list five at most, the most likely to hurt a user first
+          MUST  name on each line the input or condition, the behaviour a user expects, and the task whose test now pins it
+        files:         TEXT  "every file created or changed, one per line, with its one responsibility"
+        tasks:         LIST <plan-task> >=1  "the tasks, in the order they are carried out"
+    BODY:
+        # {name} — implementation plan
+
+        Goal: {goal}
+        Architecture: {architecture}
+        Stack: {stack}
+        Design: {design}
+
+        ## Constraints
+        {constraints}
+
+        ## Review focus
+        {review-focus}
+
+        ## Files
+        {files}
+
+        ## Tasks
+        {tasks}
+    :BODY
+    EXAMPLE:
+        # Report since a date — implementation plan
+
+        Goal: the report command lists only the entries on or after a --since date.
+        Architecture: The option is parsed once, at the CLI edge, into a Date. The report filters its entries with it before rendering.
+        Stack: Node 22, node:test
+        Design: the functional design approved in this conversation
+
+        ## Constraints
+        --since takes an ISO date or a number of days written as `7d`
+        without --since the report is unchanged
+
+        ## Review focus
+        an empty --since value — the command stops with a message naming the option — task 1
+        an entry dated on the --since day itself — it is listed — task 2
+
+        ## Files
+        src/cli/options.ts — changed: reads --since into a Date
+        src/report/filter.ts — created: keeps the entries on or after a date
+        test/options.test.mjs, test/filter.test.mjs — created: the tests of the two above
+
+        ## Tasks
+        ### Task 1 — The --since option parsed into a date
+        files: change src/cli/options.ts:40-58; test test/options.test.mjs
+        consumes: nothing
+        produces: `parseSince(raw: string, today: Date): Date`, exported from src/cli/options.ts
+        steps:
+        1. write the test `parseSince reads a number of days`: `parseSince('7d', new Date('2026-03-10'))` equals `new Date('2026-03-03')`
+        2. write the test `parseSince rejects an empty value`: `parseSince('', today)` throws `--since needs a date or a number of days`
+        3. run `node --test test/options.test.mjs` — it fails with `parseSince is not a function`
+        4. write `parseSince(raw: string, today: Date): Date` in src/cli/options.ts
+        5. run `node --test test/options.test.mjs` — it prints `pass 2`, `fail 0`
+        ### Task 2 — The report filtered by date
+        files: create src/report/filter.ts; test test/filter.test.mjs
+        consumes: `parseSince(raw: string, today: Date): Date` from task 1
+        produces: `keepSince(entries: Entry[], since: Date): Entry[]`, exported from src/report/filter.ts
+        steps:
+        1. write the test `keepSince keeps the entry of the day itself`: entries dated 03-02, 03-03, 03-04 and since 03-03 give the last two
+        2. run `node --test test/filter.test.mjs` — it fails with `Cannot find module`
+        3. write `keepSince(entries: Entry[], since: Date): Entry[]` in src/report/filter.ts
+        4. run `node --test test/filter.test.mjs` — it prints `pass 1`, `fail 0`
+    :EXAMPLE
+
+VAR draft-plan AS work-plan
+
+PROCEDURE write-plan:
+    ABOUT  write the plan of one piece of work, then check it yourself against the design
+    DO  map the files the work creates or changes, each with its one responsibility, before any task
+    DO  cut the work into tasks, each the smallest unit that has its own test cycle and is worth a reviewer's gate
+    DO  write the plan INTO draft-plan
+    DO  reread the design with fresh eyes
+    DO  add a task for each requirement of the design that no task implements
+    DO  fix each step that decides nothing
+    DO  cut each function body that its signature and tests determine
+    DO  align every type, signature and name across the tasks
+    DO  list the inputs and failure modes the design implies and no task's test exercises
+    DO  add the test that pins each of the five most likely to hurt a user to the task that owns the code
+    IF the plan is several times longer than the design:
+        DO  put signatures, test names and assertions in place of bodies
+    DO  rewrite the plan once with those fixes INTO draft-plan
+    DO  return {{draft-plan}} as the answer, for the user to confirm that it captures what they want
+    AS  work-plan
+
+EXPORT SKILL plan-writing:
+    ABOUT    Writes the implementation plan of an agreed design, before any code: files, tasks, signatures, tests
+    APPLIES  #planning
+    MANDATE  give the implementer every decision they cannot make alone, as small tasks, and nothing they can decide
+
+    ALWAYS  write for an implementer who saw neither the codebase nor the design, and writes sound code from an exact interface and test
+    ALWAYS  write down what only you decided: the files, the names and signatures, the design's values, the tests that prove each task
+    NEVER   write a line that decides nothing — `TBD`, `edge cases handled`, `appropriate validation`, `tests for the above`
+    NEVER   name a type or a function that no task defines
+    NEVER   write a function body, except an algorithm its signature and tests leave open, or a text the design fixes
+    NEVER   repeat in a task the code of another: its produces line says what to use
+    NEVER   plan a task that no requirement of the design asks for
+    NEVER   let the plan grow longer than the code it describes
+    ALWAYS  give each file one clear responsibility
+    ALWAYS  prefer small focused files to a large one
+    ALWAYS  split files by responsibility, never by technical layer
+    ALWAYS  keep in one place the files that change together
+    ALWAYS  follow the file patterns the codebase already has
+    NEVER   restructure an existing file, except to split an unwieldy one the plan already changes
+    ALWAYS  fold setup, configuration, scaffolding and documentation into the task whose deliverable needs them
+    NEVER   split a task whose halves a reviewer would not judge apart
+    NEVER   hand the check of the plan to another agent
+    NEVER   save the plan as a file: the answer carries it
+    NEVER   hold the plan as approved before the user confirms it
+
+    WHEN an agreed design needs several steps, before any code is touched or delegated:
+        IF the work covers several independent parts:
+            DO  propose one plan per part as the answer, each part giving working, testable software on its own
+        ELSE:
+            RUN  write-plan

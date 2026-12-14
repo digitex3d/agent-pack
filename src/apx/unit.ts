@@ -77,7 +77,7 @@ export function throughUnit(unit: UnitSection, cmd: string): (line: string) => s
 }
 
 /** The agents a unit holds: its standalone agents, then each team's members. */
-export function unitAgents(unit: UnitSection): string[] {
+function unitAgents(unit: UnitSection): string[] {
   return [...unit.members.map(agent => agent.name), ...unit.teams.flatMap(team => team.members)];
 }
 

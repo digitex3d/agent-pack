@@ -128,9 +128,9 @@ export function storeSections(held: readonly Held[], compress: boolean): Section
   return [...views, ...[...blocks].map(([id, block]) => section(BLOCK_SECTION, id, block.json))];
 }
 
-/** The whole `.apx` file of an agent: the bundled engine, then the pack lines — its view and its blocks. */
-export function apxFile(engine: string, document: string, agentPackVersion: string, compress: boolean, checks: ApxChecks | null = null, limits: ApxLimits = {}, name = ''): string {
-  const payload = payloadFor(document, { agentPackVersion, checks, limits });
+/** The whole `.apx` file of an agent: the bundled engine, then the pack lines — its view and its blocks — of its document's payload. */
+export function apxFile(engine: string, payload: ApxPayload, compress: boolean, name = ''): string {
+  const { agentPackVersion } = payload.build;
   return packFile(engine, { name, version: agentPackVersion, engine: `agent-pack ${agentPackVersion}` }, storeSections([{ name: '', payload }], compress));
 }
 

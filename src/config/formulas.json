@@ -504,6 +504,12 @@
     "dashboard": {
       "weighFailed": "to weigh the dashboards over every block of the project"
     },
+    "unit": {
+      "ownFailed": "its document failed to build: its apx is left as it was — fix it, then bundle again",
+      "heldFailed": "the {kind} {unit} holds {name}, which failed to build: its apx is left as it was — fix {name}, then bundle again",
+      "writing": "to write the apx of the {kind} {unit}",
+      "calledLikeAgent": "the {kind} {unit} is called like an agent — both would be {path}: rename one"
+    },
     "forceLevels": {
       "needsCost": "force-levels.json: family \"{family}\" level {level} needs a cost, {rule}",
       "undeclaredCost": "force-levels.json: family \"{family}\" has a cost for level {level}, which it does not declare",

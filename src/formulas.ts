@@ -124,6 +124,8 @@ export interface Formulas {
   /** What the commands and the ACP client say (src/commands/, adapters/acp/). */
   messages: {
     dashboard: { weighFailed: Text };
+    /** What the build says of a unit's apx it leaves as it was (src/apx/write.ts, src/commands/bundle.ts). */
+    unit: Record<'writing' | 'ownFailed' | 'heldFailed' | 'calledLikeAgent', Text>;
     forceLevels: Record<'needsCost' | 'undeclaredCost' | 'noRuleCost', Text>;
     /** What a mistake in blocks.json itself is called (src/blockContracts.ts). */
     blockSchema: Record<'at' | 'noReason' | 'noSet' | 'noBlock' | 'badCount' | 'unknownField' | 'badExtends' | 'noSlotsRegion'

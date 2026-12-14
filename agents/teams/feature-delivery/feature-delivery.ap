@@ -1,6 +1,7 @@
 # team — feature-delivery
 IMPORT feature-diff, feature-brief FROM @main.templates
 IMPORT clarify-task FROM @main.procedures
+IMPORT verify-before-done FROM @main.policies
 IMPORT brief, design, build, review-findings, fix-report, decision, tests, closing, test-rules FROM @main.vars
 IMPORT cleanup-findings, cleanup-fixes FROM @main.vars
 IMPORT change, reuse-review, simplification-review, efficiency-review, altitude-review, cleanups FROM @main.vars

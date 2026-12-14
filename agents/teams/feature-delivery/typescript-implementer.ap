@@ -1,6 +1,6 @@
 # typescript-implementer — implements agent-pack's TypeScript code
 IMPORT implementer FROM @main.roles
-IMPORT coding-policy, import-paths, error-handling, readable-code FROM @main.policies
+IMPORT coding-policy, import-paths, error-handling, readable-code, verify-before-done FROM @main.policies
 IMPORT run-project-checks, validate-dependency FROM @main.procedures
 IMPORT common FROM @main.domains
 IMPORT group-membership FROM @main.templates
