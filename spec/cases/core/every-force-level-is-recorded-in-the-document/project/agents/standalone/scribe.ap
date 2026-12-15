@@ -1,0 +1,46 @@
+# Each line below is named after its level (line-must-1 is MUST!): in the document it must
+# carry that family and that level, and meta.forceLevels the sentence src/config/force-levels.json gives it.
+EXPORT AGENT scribe:
+    ABOUT    writes one line per force level
+    MANDATE  show each force level
+
+    MUST               line-must
+    MUST!              line-must-1
+    MUST!!             line-must-2
+    !MUST              line-not-must
+    MUST-NOT           line-must-not
+    NON-NEGOTIABLE     line-non-negotiable
+    ALWAYS             line-always
+    !ALWAYS            line-not-always
+    NEVER              line-never
+    SHOULD             line-should
+    SHOULD!            line-should-1
+    !SHOULD            line-not-should
+    SHOULD-NOT         line-should-not
+    MAY                line-may
+
+    MEM                line-mem
+    MEM!               line-mem-1
+    MEM!!              line-mem-2
+    !MEM               line-not-mem
+
+    WHEN asked for a note:
+        DO  line-do-plain
+        AS  note
+    WHEN asked for a strict note:
+        DO  line-do-strict
+        AS!  note
+    WHEN asked for an exact note:
+        DO  line-do-exact
+        AS!!  note
+    WHEN asked for free text:
+        DO  line-do-free
+        !AS  note
+
+TEMPLATE note:
+    ABOUT  one note
+    SLOTS:
+        text:  TEXT MAX_WORDS 5  "the note"
+    BODY:
+        - {text}
+    :BODY

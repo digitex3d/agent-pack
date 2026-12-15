@@ -42,7 +42,8 @@
     "@types/node": "^22.0.0",
     "esbuild": "^0.28.2",
     "typescript": "^5.7.0",
-    "vitepress": "^1.6.0"
+    "vitepress": "^1.6.0",
+    "vitest": "5.1.2"
   },
   "files": [
     "dist/",
@@ -64,6 +65,7 @@
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "build:apx": "esbuild src/apx/main.ts --bundle --platform=node --format=cjs --target=node20 --log-level=error --define:import.meta.url=__apxUrl \"--banner:js=/*! agent-pack — Copyright (c) 2026 Giuseppe Federico — Apache-2.0 — keep this notice and the NOTICE file */\nconst __apxUrl = require('url').pathToFileURL(__filename).href;\" --outfile=dist/apx-engine.js"
+    "build:apx": "esbuild src/apx/main.ts --bundle --platform=node --format=cjs --target=node20 --log-level=error --define:import.meta.url=__apxUrl \"--banner:js=/*! agent-pack — Copyright (c) 2026 Giuseppe Federico — Apache-2.0 — keep this notice and the NOTICE file */\nconst __apxUrl = require('url').pathToFileURL(__filename).href;\" --outfile=dist/apx-engine.js",
+    "spec": "npm run build --silent && tsc -p spec && vitest run --config spec/vitest.config.ts"
   }
 }

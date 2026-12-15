@@ -18,6 +18,8 @@ dossier-v1/
 agents/
 !/agents/
 !templates/agents/
+# The agents of the conformance suite's cases are part of the cases
+!spec/cases/**/agents/
 # What the build generates from the .ap sources
 AGENTS.md
 CLAUDE.md
