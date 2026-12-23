@@ -31,17 +31,20 @@ export function executorRounds(rounds: number): string {
   return fill(K.EXECUTOR.rounds, { rounds });
 }
 
+/**
+ * An EACH head (D56): one run per element, the bound, what a run's failure
+ * does — and, when a line beneath is not started in the background, that the
+ * runs are waited for. `read` renders the list variable's read as the
+ * projection does (now, or left for a later pass); the element reads as
+ * written, `{{item}}`.
+ */
+export function eachHead(each: { item: string; list: string; max: number }, waited: boolean, read: (text: string) => string = t => t): string {
+  return `${fill(K.EACH.head, { list: read(`{{${each.list}}}`), max: each.max, item: `{{${each.item}}}`, waited: waited ? K.EACH.waited : '' })}:`;
+}
+
 /** The STEP list header (`Steps:`). */
 export function stepsHeader(): string {
   return `${K.STEP.list}:`;
-}
-
-/** A STEP's inline signature (` — by \`x\`, full context`), in the order the formulas declare. */
-export function stepSignature(args: ReadonlyMap<string, string>): string {
-  const frags = K.STEP.args
-    .filter(a => args.has(a.keyword))
-    .map(a => fill(a.formula, { value: args.get(a.keyword)! }));
-  return frags.length ? fill(K.STEP.signature, { args: frags.join(', ') }) : '';
 }
 
 /** The short name a Ref renders with. */
@@ -105,15 +108,15 @@ export const varBlockHead = (name: string): string => fill(K.VAR.block, { name }
 export const storeHomeLine = (file: string, lasts: string): string =>
   fill(S.home, { file, lasts: lasts === 'project' ? S.lasts.project : S.lasts.session });
 
-/** Label above the concrete commands a store's type renders. */
-export const storeUsageLabel = (typeName: string): string => fill(S.usage, { type: typeName });
+/** Label above the concrete commands of a store. */
+export const storeUsageLabel = (): string => S.usage;
 
-/** A slot this store's backing cannot represent — a nested bullet under the field. */
-export const storeRejectLine = (typeName: string, reason: string): string =>
-  fill(S.reject, { type: typeName, reason });
+/** A slot this store's driver cannot keep — a nested bullet under the field. */
+export const storeRejectLine = (driverName: string, reason: string): string =>
+  fill(S.reject, { type: driverName, reason });
 
-/** A store whose TYPE resolves to nothing registered. */
-export const storeUnknownTypeLine = (name: string, declared: string, available: string[]): string =>
+/** A store whose DRIVER resolves to nothing installed. */
+export const storeUnknownDriverLine = (name: string, declared: string, available: string[]): string =>
   fill(S.unknownType, { name, declared: declared || S.noType, available: available.join(', ') });
 
 export const OPTIONAL_MARK = T.optional;

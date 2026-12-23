@@ -3,10 +3,13 @@
 import { loadConfig } from '../config.js';
 import { buildMetadataIndex, resolveLibraryOutputDir } from '../libraryIndex.js';
 import type { ExportEntry } from '../libraryIndex.js';
-import { resolve } from 'path';
+import { resolve } from 'node:path';
 import type { Config } from '../config.js';
 import { standaloneDir } from '../services/teamMetadata.js';
 import { parseNamespace } from '../namespace.js';
+import { printUsage } from './usage.js';
+import { JSON_FLAG } from '../apx/verbs.js';
+import { JSON_INDENT } from '../services/fs.js';
 
 /**
  * CLI command: `agent-pack agents list` — enumerate every discoverable agent,
@@ -91,18 +94,18 @@ function collectRows(config: Awaited<ReturnType<typeof loadConfig>>): AgentRow[]
   const fromRoots = agentEntries(buildMetadataIndex(deriveAgentConfig(config)).exports).map(rowFromAgentRoots);
   const fromLibrary = agentEntries(buildMetadataIndex(config).exports).map(rowFromLibrary);
   return [...fromRoots, ...fromLibrary].sort(
-    (a, b) =>
-      DOMAINS.indexOf(a.domain) - DOMAINS.indexOf(b.domain) ||
-      a.scope.localeCompare(b.scope) ||
-      a.name.localeCompare(b.name),
+    (left, right) =>
+      DOMAINS.indexOf(left.domain) - DOMAINS.indexOf(right.domain) ||
+      left.scope.localeCompare(right.scope) ||
+      left.name.localeCompare(right.name),
   );
 }
 
 function renderTable(rows: AgentRow[]): string {
   const lines: string[] = [];
   let domain: Domain | null = null;
-  const scopeWidth = Math.max(...rows.map(r => r.scope.length));
-  const nameWidth = Math.max(...rows.map(r => r.name.length));
+  const scopeWidth = Math.max(...rows.map(row => row.scope.length));
+  const nameWidth = Math.max(...rows.map(row => row.name.length));
   for (const row of rows) {
     if (row.domain !== domain) {
       if (domain !== null) lines.push('');
@@ -114,10 +117,7 @@ function renderTable(rows: AgentRow[]): string {
   return lines.join('\n');
 }
 
-function usage(): void {
-  console.error('Usage:');
-  console.error('  agent-pack agents list [--domain project|global|library] [--json]');
-}
+const usage = (): void => printUsage('agent-pack agents list [--domain project|global|library] [--json]');
 
 export async function agents(args: string[]): Promise<void> {
   const config = await loadConfig(args);
@@ -126,17 +126,17 @@ export async function agents(args: string[]): Promise<void> {
   let domain: Domain | null = null;
   let json = false;
 
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--domain' && args[i + 1]) {
-      const value = args[++i];
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] === '--domain' && args[index + 1]) {
+      const value = args[++index];
       if (!(DOMAINS as readonly string[]).includes(value)) {
         console.error(`Unknown domain: ${value}. Expected one of: ${DOMAINS.join(', ')}.`);
         process.exit(1);
       }
       domain = value as Domain;
-    } else if (args[i] === '--json') json = true;
-    else if (args[i] === '--config') i++;
-    else if (!args[i].startsWith('--') && !sub) sub = args[i];
+    } else if (args[index] === JSON_FLAG) json = true;
+    else if (args[index] === '--config') index++;
+    else if (!args[index].startsWith('--') && !sub) sub = args[index];
   }
 
   if (sub !== 'list') {
@@ -147,7 +147,7 @@ export async function agents(args: string[]): Promise<void> {
   const rows = collectRows(config).filter(row => !domain || row.domain === domain);
 
   if (json) {
-    console.log(JSON.stringify(rows, null, 2));
+    console.log(JSON.stringify(rows, null, JSON_INDENT));
     return;
   }
   if (rows.length === 0) {

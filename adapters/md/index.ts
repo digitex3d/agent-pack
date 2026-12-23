@@ -12,11 +12,11 @@
  * class (`asMdBody`, `AgentBlock.asMdIdentity`). The core compiler consumes
  * this backend for the neutral body; harness adapters build on that body.
  */
-import type { AgentBlock, VarBlock } from '../../src/apdoc/blocks.js';
+import type { VarBlock } from '../../src/apdoc/blocks.js';
 import type { ApBlock } from '../../src/apdoc/block.js';
-import { ApDocument } from '../../src/apdoc/document.js';
-import { renderNodes, MdEnv } from './toolkit.js';
-import { OwnsPrimitive } from '../../src/primitives.js';
+import type { ApDocument } from '../../src/apdoc/document.js';
+import { renderNodes, type MdEnv } from './toolkit.js';
+import { renderPerimeter } from '../../src/primitives.js';
 import type { ApMdMeta } from '../../src/apdoc/types.js';
 import { FORMULAS, fill, refSuffix, headingLine } from '../../src/formulas.js';
 import { apxCommand } from '../../src/apx/paths.js';
@@ -28,8 +28,8 @@ const D = FORMULAS.document;
 
 /** An empty md-meta — a document compiled without prose metadata renders bare. */
 const EMPTY_MD: ApMdMeta = {
-  bootstrap: '', intros: {}, vars: {}, breadcrumbs: {},
-  agentBodyLead: 1, ownsInBody: true, provenance: {}, shapePos: {},
+  bootstrap: '', intros: {}, vars: {},
+  agentBodyLead: 1, provenance: {}, shapePos: {},
 };
 
 /**
@@ -63,12 +63,14 @@ export function mdEnv(
   return {
     ...(doc.meta.delegate ? { delegate: doc.meta.delegate } : {}),
     forceLevels: doc.meta.forceLevels,
+    ...(doc.meta.phrases ? { phrases: doc.meta.phrases } : {}),
     refOf,
     // Substitution: a constant's `{{name}}` → its value; a variable's → how to read it.
     substitute: text => resolveReads(text, r => (r.template ? undefined : constantOf(src.vars, r.name)) ?? read(r)),
     apxOf,
     agent: doc.root()?.name ?? '',
     roundsOf: exe => doc.meta.executors?.[exe]?.rounds,
+    exampleOf: name => { const t = doc.templateNamed(name); return t ? t.example : undefined; },
     exeOf: target => {
       const block = doc.block(target);
       return block?.exe && block.executor ? { exe: block.exe, executor: block.executor } : undefined;
@@ -77,33 +79,30 @@ export function mdEnv(
 }
 
 /**
- * The preamble — the agent definition, never trimmed: OWNS fence, bootstrap
+ * The preamble — the agent definition, never trimmed: the scope warning, bootstrap
  * (team membership + shared + runtime defaults), identity + lens, the agent's
  * own body (rules, WHEN workflows).
  */
 export function renderPreamble(doc: ApDocument, env: MdEnv): string {
   const src = doc.mdSource ?? EMPTY_MD;
-  const root = doc.root() as AgentBlock | null;
+  const root = doc.root();
   let out = '';
 
-  // OWNS fence — before everything, the scope warning (body-side only when
-  // the active adapter did not claim OWNS into frontmatter).
-  const owns = doc.owns();
-  if (owns && src.ownsInBody) out += OwnsPrimitive.renderNeutral(owns.split(/\s*,\s*/));
+  // The scope warning — before everything: what the agent writes and reads.
+  const perimeter = doc.perimeter();
+  if (perimeter) out += renderPerimeter(perimeter);
 
   // Bootstrap: team membership + shared + runtime defaults (from meta.md).
   out += src.bootstrap;
 
-  if (root) {
-    // Identity + lens — the agent block owns its own md preamble.
-    const roleBlock = root.role ? doc.resolve(root.role) : null;
-    out += root.asMdIdentity(env, roleBlock);
+  if (!root) return out;
+  // Identity — each root owns its own: an agent its role and lens, a unit — a team, the main — who it is and what it holds.
+  out += root.asMdIdentity(env, doc);
 
-    // The agent's own body (rules, WHEN workflows). The legacy strip leaves
-    // leading blank lines before the first rule — reproduce their count.
-    const body = renderNodes(env, root.body).join('\n');
-    if (body.trim()) out += `${'\n'.repeat(src.agentBodyLead)}${body}\n\n`;
-  }
+  // The root's own body — an agent's rules and WHEN workflows, a unit's routing. The legacy strip leaves
+  // leading blank lines before the first rule — reproduce their count.
+  const body = renderNodes(env, root.body).join('\n');
+  if (body.trim()) out += `${'\n'.repeat(src.agentBodyLead)}${body}\n\n`;
   return out;
 }
 
@@ -148,5 +147,5 @@ export function renderMd(doc: ApDocument, refForm: RefForm = refSuffix): string 
     }
   }
 
-  return out.trimEnd() + '\n';
+  return `${out.trimEnd()}\n`;
 }

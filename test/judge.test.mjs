@@ -9,13 +9,13 @@
  * judges nothing. No network
  * here: a fake judge in the config, and a stubbed `fetch` for the Jev adapter.
  */
-import { strict as assert } from 'assert';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'fs';
-import { createHash } from 'crypto';
-import { join, resolve } from 'path';
-import { tmpdir } from 'os';
-import { spawnSync } from 'child_process';
-import { fileURLToPath } from 'url';
+import { strict as assert } from 'node:assert';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const { loadConfig } = await import('../dist/src/config.js');
 const { formatErrors } = await import('../dist/src/lint.js');
@@ -24,6 +24,7 @@ const { openJudgeRun, finishJudgeRun } = await import('../dist/src/judge/phase.j
 const { bundleAgentObject } = await import('../dist/src/compiler/index.js');
 const { bundleAllOnce } = await import('../dist/src/commands/bundle.js');
 const { default: jevJudge } = await import('../dist/adapters/jev/index.js');
+const { default: geminiJudge } = await import('../dist/adapters/gemini/index.js');
 
 const CLI = resolve(fileURLToPath(import.meta.url), '../../dist/index.js');
 const write = (file, lines) => { mkdirSync(resolve(file, '..'), { recursive: true }); writeFileSync(file, lines.join('\n')); return file; };
@@ -54,24 +55,24 @@ try {
     write(join(lib, 'templates', 'one-action.ap'), [
       'EXPORT TEMPLATE one-action:',
       '    ABOUT  test rule — one action per DO line',
-      '    TAGS   #judge',
+      '    APPLIES   #judge',
       '    SLOTS:',
       '        action: TEXT  "the action"',
       '            SHOULD  name one action',
       '            MUST    be written in English',
       '    BODY:',
-      '        DO {action}',
+      '        DO {action}', '    :BODY',
       '',
     ]);
     write(join(lib, 'templates', 'when-rule.ap'), [
       'EXPORT TEMPLATE when-rule:',
       '    ABOUT  test rule for WHEN lines',
-      '    TAGS   #judge',
+      '    APPLIES   #judge',
       '    SLOTS:',
       '        trigger: TEXT  "the trigger"',
       '            SHOULD  name an observable event',
       '    BODY:',
-      '        WHEN {trigger}:',
+      '        WHEN {trigger}:', '    :BODY',
       '',
     ]);
     write(join(lib, 'templates', 'plain.ap'), [
@@ -81,18 +82,18 @@ try {
       '        x: TEXT  "x"',
       '            SHOULD  be short',
       '    BODY:',
-      '        DO {x}',
+      '        DO {x}', '    :BODY',
       '',
     ]);
     const rules = loadJudgeRules({ libraryRoot: lib, sharedLibraries: [], userRoot: '' });
     // Rules are keyed by their address; the fixtures are asserted, never the whole builtin set.
     const byId = Object.fromEntries(rules.map(r => [r.template.name, r]));
     assert.ok(byId['one-action'] && byId['when-rule'], 'the #judge templates of the library');
-    assert.ok(!byId['plain'], 'a template without #judge is no rule');
+    assert.ok(!byId.plain, 'a template without #judge is no rule');
     assert.ok(rules.some(r => r.template.namespace !== byId['one-action'].template.namespace), 'the builtin library\'s rules join them');
     assert.equal(byId['one-action'].id, byId['one-action'].template.address, 'a rule id is its template\'s address');
-    assert.equal(byId['one-action'].primitive, 'DO', 'the first word of the layout is the primitive');
-    assert.equal(byId['when-rule'].primitive, 'WHEN');
+    assert.deepEqual(byId['one-action'].primitives, ['DO'], 'the first word of the layout is the primitive');
+    assert.deepEqual(byId['when-rule'].primitives, ['WHEN']);
     assert.equal(byId['one-action'].template.name, 'one-action');
     assert.deepEqual(byId['one-action'].checks, [
       { id: 'one-action.action.1', statement: 'name one action', force: { keyword: 'SHOULD', level: 0 } },
@@ -103,8 +104,8 @@ try {
     for (const [keyword, word] of [['ALWAYS', 'ALWAYS'], ['MAY', 'MAY']]) {
       const bad = join(root, `bad-${keyword}`);
       write(join(bad, 'templates', 'bad.ap'), [
-        'EXPORT TEMPLATE bad-rule:', '    ABOUT  a bad rule', '    TAGS   #judge', '    SLOTS:',
-        '        action: TEXT  "the action"', `            ${keyword}  be short`, '    BODY:', '        DO {action}', '',
+        'EXPORT TEMPLATE bad-rule:', '    ABOUT  a bad rule', '    APPLIES   #judge', '    SLOTS:',
+        '        action: TEXT  "the action"', `            ${keyword}  be short`, '    BODY:', '        DO {action}', '    :BODY', '',
       ]);
       assert.throws(() => loadJudgeRules({ libraryRoot: bad, sharedLibraries: [], userRoot: '' }),
         new RegExp(`bad-rule.*${word}.*MUST, SHOULD, NEVER, MUST-NOT or SHOULD-NOT`), `${keyword} on a #judge rule is a load error`);
@@ -114,17 +115,17 @@ try {
     // are reference examples, and such a rule reads a JSON state.
     const direct = join(root, 'direct-lib');
     write(join(direct, 'templates', 'no-guess.ap'), [
-      'EXPORT TEMPLATE no-guess:', '    ABOUT  test rule — nothing left to guess', '    TAGS   #judge', '    SLOTS:',
+      'EXPORT TEMPLATE no-guess:', '    ABOUT  test rule — nothing left to guess', '    APPLIES   #judge', '    SLOTS:',
       '        action: TEXT  "a step of a calculation"',
       '            NEVER  leave the programmer a detail to guess',
       '                YES  a detail the result depends on is left open',
       '                NO   every detail is written in the line or is one of its inputs',
       '            MUST-NOT  name a file',
       '            SHOULD-NOT  name a colour',
-      '    BODY:', '        DO {action}',
+      '    BODY:', '        DO {action}', '    :BODY',
       '    EXAMPLE:',
       '        the total is rounded → must guess: rounding mode and decimals',
-      '        total is rounded half up to 2 decimals → nothing to guess',
+      '        total is rounded half up to 2 decimals → nothing to guess', '    :EXAMPLE',
       '',
     ]);
     const noGuess = loadJudgeRules({ libraryRoot: direct, sharedLibraries: [], userRoot: '' }).find(r => r.template.name === 'no-guess');
@@ -148,13 +149,13 @@ try {
 
     const orphan = join(root, 'orphan-lib');
     write(join(orphan, 'templates', 'orphan.ap'), [
-      'EXPORT TEMPLATE orphan:', '    ABOUT  YES with no rule', '    TAGS   #judge', '    SLOTS:',
-      '        action: TEXT  "the action"', '            YES  something', '            SHOULD  be short', '    BODY:', '        DO {action}', '',
+      'EXPORT TEMPLATE orphan:', '    ABOUT  YES with no rule', '    APPLIES   #judge', '    SLOTS:',
+      '        action: TEXT  "the action"', '            YES  something', '            SHOULD  be short', '    BODY:', '        DO {action}', '    :BODY', '',
     ]);
     assert.throws(() => loadJudgeRules({ libraryRoot: orphan, sharedLibraries: [], userRoot: '' }), /YES\s+something.*no slot rule above it/, 'a YES with no rule above is an error');
     const noBody = join(root, 'no-body');
     write(join(noBody, 'templates', 'nb.ap'), [
-      'EXPORT TEMPLATE no-layout:', '    ABOUT  no layout', '    TAGS   #judge', '    SLOTS:',
+      'EXPORT TEMPLATE no-layout:', '    ABOUT  no layout', '    APPLIES   #judge', '    SLOTS:',
       '        action: TEXT  "the action"', '            SHOULD  be short', '',
     ]);
     assert.throws(() => loadJudgeRules({ libraryRoot: noBody, sharedLibraries: [], userRoot: '' }), /no-layout.*BODY/, 'a rule needs a layout to name its lines');
@@ -162,12 +163,59 @@ try {
     // A project rule named like a builtin one is a rule of its own.
     const twin = join(root, 'twin-lib');
     write(join(twin, 'templates', 'judge-do-line.ap'), [
-      'EXPORT TEMPLATE judge-do-line:', '    ABOUT  a project rule named like the builtin one', '    TAGS   #judge', '    SLOTS:',
-      '        action: TEXT  "the action"', '            SHOULD  name a project file', '    BODY:', '        DO {action}', '',
+      'EXPORT TEMPLATE judge-do-line:', '    ABOUT  a project rule named like the builtin one', '    APPLIES   #judge', '    SLOTS:',
+      '        action: TEXT  "the action"', '            SHOULD  name a project file', '    BODY:', '        DO {action}', '    :BODY', '',
     ]);
     const twins = loadJudgeRules({ libraryRoot: twin, sharedLibraries: [], userRoot: '' }).filter(r => r.template.name === 'judge-do-line');
     assert.equal(twins.length, 2, 'both the project and the builtin judge-do-line are loaded');
     assert.notEqual(twins[0].id, twins[1].id, 'two rules of the same name have distinct ids');
+
+    // A BODY must start with a keyword a body line is stored under: block metadata judges nothing,
+    // and a form of another keyword (NEVER is ALWAYS at -1) names the keyword its lines are stored under.
+    const bodyRule = (dir, body, tags = '#judge') => {
+      write(join(dir, 'templates', 'body-rule.ap'), [
+        'EXPORT TEMPLATE body-rule:', '    ABOUT  a rule on some lines', `    APPLIES   ${tags}`, '    SLOTS:',
+        '        x: TEXT  "the line"', '            SHOULD  be short', '    BODY:', `        ${body}`, '    :BODY', '',
+      ]);
+      return () => loadJudgeRules({ libraryRoot: dir, sharedLibraries: [], userRoot: '' }).find(r => r.template.name === 'body-rule');
+    };
+    // EACH starts a body line now: a flow's EACH block (D56) — a DIMENSION's EACH line is no body line, and is never judged (below).
+    for (const keyword of ['ABOUT', 'APPLIES', 'EXPERTISE', 'FOR', 'TYPE', 'LASTS', 'KEY', 'AS', 'CONTEXT', 'ELSE']) {
+      for (const tags of ['#judge', '#judge, #agent']) {
+        assert.throws(bodyRule(join(root, `body-${keyword}-${tags.length}`), `${keyword} {x}`, tags),
+          new RegExp(`body-rule.*BODY starts with \`${keyword}\`, which never starts a body line`), `BODY ${keyword} (${tags}) is a load error`);
+      }
+    }
+    for (const [keyword, stored] of [['NEVER', 'ALWAYS'], ['MUST-NOT', 'MUST'], ['SHOULD-NOT', 'SHOULD'], ['!MUST', 'MUST'], ['MUST!', 'MUST'],
+      ['IF!', 'IF'], ['UNTIL*', 'UNTIL'], ['ON-INVOKE', 'WHEN'], ['SESSION', 'VAR']]) {
+      assert.throws(bodyRule(join(root, `body-${keyword.replace(/[!*]/g, '_')}`), `${keyword} {x}`, '#judge, #agent'),
+        new RegExp(`body-rule.*BODY starts with \`${keyword.replace(/[!*]/g, '\\$&')}\`, but lines written .* are stored under \`${stored}\` — write \`${stored}\``),
+        `BODY ${keyword} points to ${stored}`);
+    }
+    for (const keyword of ['DO', 'DELEGATE', 'FORK', 'WAIT', 'COMPUTE', 'MUST', 'ALWAYS', 'SHOULD', 'MAY', 'MEM', 'RUN', 'VAR', 'IF', 'UNTIL', 'WHEN', 'STEP', 'EACH', 'IN']) {
+      assert.deepEqual(bodyRule(join(root, `body-ok-${keyword}`), `${keyword} {x}`)().primitives, [keyword], `BODY ${keyword} names its lines`);
+    }
+    assert.deepEqual(bodyRule(join(root, 'body-ok-line'), '{x}', '#judge, #agent')().primitives, [], 'a scoped rule may lay out a slot alone');
+
+    // A BODY opening with an ENUM slot judges the lines of each of its values: one rule, many keywords.
+    const enumRule = (dir, values, keywordRules = []) => {
+      write(join(dir, 'templates', 'enum-rule.ap'), [
+        'EXPORT TEMPLATE enum-rule:', '    ABOUT  a rule on lines of several keywords', '    APPLIES   #judge', '    SLOTS:',
+        `        keyword: ENUM[${values}]  "the keyword of the line"`, ...keywordRules,
+        '        x: TEXT  "the line\'s text"', '            SHOULD  be short', '    BODY:', '        {keyword} {x}', '    :BODY', '',
+      ]);
+      return () => loadJudgeRules({ libraryRoot: dir, sharedLibraries: [], userRoot: '' }).find(r => r.template.name === 'enum-rule');
+    };
+    const several = enumRule(join(root, 'enum-ok'), 'DO, MUST, ALWAYS, SHOULD, MAY')();
+    assert.deepEqual(several.primitives, ['DO', 'MUST', 'ALWAYS', 'SHOULD', 'MAY'], 'the ENUM values are the primitives');
+    assert.equal(several.role, "the line's text", 'the role is the line slot\'s description, never the keyword slot\'s');
+    assert.deepEqual(several.checks.map(c => c.id), ['enum-rule.x.1'], 'the checks are the line slot\'s rules');
+    assert.throws(enumRule(join(root, 'enum-never'), 'DO, NEVER'),
+      /enum-rule.*BODY starts with `\{keyword\}`, whose value `NEVER`, but lines written `NEVER` are stored under `ALWAYS` — write `ALWAYS`/, 'an ENUM value is checked like a BODY word');
+    assert.throws(enumRule(join(root, 'enum-meta'), 'DO, ABOUT'),
+      /enum-rule.*BODY starts with `\{keyword\}`, whose value `ABOUT`, which never starts a body line/, 'a value no line is stored under is a load error');
+    assert.throws(enumRule(join(root, 'enum-ruled'), 'DO, MUST', ['            SHOULD  be DO']),
+      /enum-rule.*slot `keyword` names the lines the rule judges, so it takes no rule of its own/, 'a rule on the keyword slot is a load error');
   }
 
   // --- the lock: a decision without a p in 0..1 is a load error naming its key ---
@@ -249,13 +297,13 @@ try {
   const ruleFile = write(join(proj, 'library', 'templates', 'one-action.ap'), [
     'EXPORT TEMPLATE one-action:',
     '    ABOUT  test rule — one action per DO line',
-    '    TAGS   #judge',
+    '    APPLIES   #judge',
     '    SLOTS:',
     '        action: TEXT  "the action"',
     '            SHOULD  name one action',
     '            SHOULD  be written in English',
     '    BODY:',
-    '        DO {action}',
+    '        DO {action}', '    :BODY',
     '',
   ]);
   const sharedFile = write(join(proj, 'library', 'procedures', 'shared.ap'), [
@@ -365,10 +413,10 @@ try {
     assert.ok(printed.includes(`warning  ${alphaFile}:7:5  [one-action.action.2] `), printed);
     const summary = printed.split('\n').filter(l => l.startsWith('judge: '));
     assert.equal(summary.length, 1, 'one summary line');
-    const m = /^judge: (\d+) warnings — 3 files, 0 unchanged; (\d+) DO lines, (\d+) rule×line checks: (\d+) from saved verdicts, (\d+) asked, 0 not judged \(fake-1\.0\)$/.exec(summary[0]);
+    const m = /^judge: (\d+) warnings — 3 files, 0 unchanged; (\d+) DO\/MUST\/ALWAYS\/SHOULD\/MAY lines, (\d+) rule×line checks: (\d+) from saved verdicts, (\d+) asked, 0 not judged \(fake-1\.0\)$/.exec(summary[0]);
     assert.ok(m, summary[0]);
     assert.equal(Number(m[1]), run.warnings.length);
-    assert.equal(Number(m[2]), new Set(asks.map(a => lineOf(a.state))).size, 'lines: the distinct DO line texts, not rule×text pairs');
+    assert.equal(Number(m[2]), new Set(asks.map(a => lineOf(a.state))).size, 'lines: the distinct line texts, not rule×text pairs');
     assert.equal(Number(m[3]), asks.length, 'one rule×line check per request');
     assert.ok(Number(m[3]) > Number(m[2]), 'several rules per line');
     assert.equal(Number(m[4]), 0);
@@ -408,7 +456,7 @@ try {
     assert.equal(run.stats.pairs, 0, 'no verdict looked up: every file taken from its unit');
     assert.deepEqual(ours(run).map(where).sort(), firstWarnings.map(where).sort(), 'the same diagnostics, from the units');
     const printed = await captured(() => finishJudgeRun(run, { prune: false }));
-    assert.match(printed, /judge: \d+ warnings — 3 files, 3 unchanged; 0 DO lines, 0 rule×line checks: 0 from saved verdicts, 0 asked, 0 not judged \(fake-1\.0\)/);
+    assert.match(printed, /judge: \d+ warnings — 3 files, 3 unchanged; 0 DO\/MUST\/ALWAYS\/SHOULD\/MAY lines, 0 rule×line checks: 0 from saved verdicts, 0 asked, 0 not judged \(fake-1\.0\)/);
     assert.equal(readFileSync(lockPath, 'utf-8'), lockBefore, 'the lock is never rewritten once the model is pinned');
     assert.equal(statSync(lockPath).mtimeMs, lockTime);
     assert.deepEqual([alphaFile, sharedFile].map(f => readFileSync(unitPath(f), 'utf-8')), unitsBefore, 'the units untouched');
@@ -446,7 +494,7 @@ try {
     const readKey = Object.keys(readUnit(alphaFile).verdicts);
     assert.equal(readUnit(alphaFile).model, 'fake-1.0', 'a unit names the model of its verdicts');
     const before = readUnit(alphaFile).verdicts;
-    writeFileSync(lockPath, JSON.stringify({ ...lock, model: 'fake-2.0' }, null, 2) + '\n');
+    writeFileSync(lockPath, `${JSON.stringify({ ...lock, model: 'fake-2.0' }, null, 2)}\n`);
     const saved = globalThis.__judgeAsk;
     // fake-2.0 judges "read the task" otherwise
     globalThis.__judgeAsk = async (state, checks, model) => {
@@ -471,7 +519,7 @@ try {
     globalThis.__judgeAsk = saved;
 
     // Back to the old model: asked again, the units follow.
-    writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+    writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
     asks.length = 0;
     await captured(async () => { const run = openJudgeRun(config, proj); await compileBoth(run); finishJudgeRun(run, { prune: false }); });
     assert.ok(asks.length > 0 && asks.every(a => a.model === 'fake-1.0'), 'the old model again: every line asked of it');
@@ -495,7 +543,7 @@ try {
     const key = firstWarnings.find(w => w.code === 'one-action.action.1').data.key;
     const lock = readLock();
     lock.decisions[key] = { p: 1, by: 'human' };
-    writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+    writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
     const decided = readFileSync(lockPath, 'utf-8');
 
     asks.length = 0;
@@ -520,9 +568,9 @@ try {
   {
     const { verdictKey } = await import('../dist/src/judge/lock.js');
     const text = 'sign the release';
-    const keys = loadJudgeRules(config).filter(r => r.primitive === 'DO').flatMap(r => r.checks.map(c => verdictKey(c, judgeState(r, text))));
+    const keys = loadJudgeRules(config).filter(r => r.primitives.includes('DO')).flatMap(r => r.checks.map(c => verdictKey(c, judgeState(r, text))));
     const lock = readLock();
-    writeFileSync(lockPath, JSON.stringify({ ...lock, decisions: { ...lock.decisions, ...Object.fromEntries(keys.map(k => [k, { p: 1, by: 'human' }])) } }, null, 2) + '\n');
+    writeFileSync(lockPath, `${JSON.stringify({ ...lock, decisions: { ...lock.decisions, ...Object.fromEntries(keys.map(k => [k, { p: 1, by: 'human' }])) } }, null, 2)}\n`);
     write(alphaFile, alphaLines.map(l => l.replace('DO  read the task', `DO  ${text}`)));
     asks.length = 0;
     await captured(async () => { const run = openJudgeRun(config, proj); await compileBoth(run); finishJudgeRun(run, { prune: false }); });
@@ -532,7 +580,7 @@ try {
     assert.equal(again.files.get(alphaFile).rejudged, false, 'its file is taken from its unit on the next run');
     assert.equal(again.stats.pairs, 0);
     await captured(() => finishJudgeRun(again, { prune: false }));
-    writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+    writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
     write(alphaFile, alphaLines);
   }
 
@@ -550,7 +598,7 @@ try {
     assert.equal(readFileSync(unitPath(alphaFile), 'utf-8'), unitBefore, 'a file not fully judged keeps its old unit');
 
     const strict = openJudgeRun({ ...config, judge: { ...config.judge, offline: 'error' } }, proj);
-    await assert.rejects(bundleAgentObject({ ...opts('alpha'), judge: strict }), new RegExp(`alpha\\.ap:6:5  \\[[a-z.-]+\\.1\\] not judged yet`));
+    await assert.rejects(bundleAgentObject({ ...opts('alpha'), judge: strict }), /alpha\.ap:6:5 {2}\[[a-z.-]+\.1\] not judged yet/);
     await captured(() => finishJudgeRun(strict, { prune: false }));
     down = false;
     asks.length = 0;
@@ -564,8 +612,8 @@ try {
   // --- a MUST rule fails the agent with an error at the line ---
   {
     const strictRule = write(join(proj, 'library', 'templates', 'english.ap'), [
-      'EXPORT TEMPLATE english:', '    ABOUT  test rule', '    TAGS   #judge', '    SLOTS:',
-      '        action: TEXT  "the action"', '            MUST  be written in English', '    BODY:', '        DO {action}', '',
+      'EXPORT TEMPLATE english:', '    ABOUT  test rule', '    APPLIES   #judge', '    SLOTS:',
+      '        action: TEXT  "the action"', '            MUST  be written in English', '    BODY:', '        DO {action}', '    :BODY', '',
     ]);
     const saved = globalThis.__judgeAsk;
     globalThis.__judgeAsk = async (state, checks, model) => ({
@@ -573,10 +621,10 @@ try {
       answers: Object.fromEntries(checks.map(c => [c.id, c.id === 'english.action.1' && state === 'lire la tâche' ? 0.05 : 0.95])),
     });
     const run = openJudgeRun(config, proj);
-    await assert.rejects(bundleAgentObject({ ...opts('alpha'), judge: run }), /alpha\.ap:7:5  \[english\.action\.1\] /);
+    await assert.rejects(bundleAgentObject({ ...opts('alpha'), judge: run }), /alpha\.ap:7:5 {2}\[english\.action\.1\] /);
     await captured(() => finishJudgeRun(run, { prune: false }));
     const again = openJudgeRun(config, proj);
-    await assert.rejects(bundleAgentObject({ ...opts('alpha'), judge: again }), /alpha\.ap:7:5  \[english\.action\.1\] /, 'an unchanged file fails from its unit too');
+    await assert.rejects(bundleAgentObject({ ...opts('alpha'), judge: again }), /alpha\.ap:7:5 {2}\[english\.action\.1\] /, 'an unchanged file fails from its unit too');
     assert.equal(again.stats.pairs, 0);
     await captured(() => finishJudgeRun(again, { prune: false }));
     rmSync(strictRule);
@@ -586,10 +634,10 @@ try {
   // --- a NEVER rule: the judge reads a JSON state, and a line that breaks it fails the agent ---
   {
     const neverRule = write(join(proj, 'library', 'templates', 'no-file.ap'), [
-      'EXPORT TEMPLATE no-file:', '    ABOUT  test rule', '    TAGS   #judge', '    SLOTS:',
+      'EXPORT TEMPLATE no-file:', '    ABOUT  test rule', '    APPLIES   #judge', '    SLOTS:',
       '        action: TEXT  "an action of the agent"', '            NEVER  name a file in a foreign language',
-      '                YES  the line is not in English', '    BODY:', '        DO {action}',
-      '    EXAMPLE:', '        read the task → fine', '',
+      '                YES  the line is not in English', '    BODY:', '        DO {action}', '    :BODY',
+      '    EXAMPLE:', '        read the task → fine', '    :EXAMPLE', '',
     ]);
     const saved = globalThis.__judgeAsk;
     const states = [];
@@ -599,7 +647,7 @@ try {
       return { model: model ?? 'fake-1.0', answers: Object.fromEntries(checks.map(c => [c.id, c.id === 'no-file.action.1' && state.includes('lire') ? 0.1 : 0.95])) };
     };
     const run = openJudgeRun(config, proj);
-    await assert.rejects(bundleAgentObject({ ...opts('alpha'), judge: run }), /alpha\.ap:7:5  \[no-file\.action\.1\] DO line breaks the rule "never name a file in a foreign language"/);
+    await assert.rejects(bundleAgentObject({ ...opts('alpha'), judge: run }), /alpha\.ap:7:5 {2}\[no-file\.action\.1\] DO line breaks the rule "never name a file in a foreign language"/);
     await captured(() => finishJudgeRun(run, { prune: false }));
     const planted = states.find(s => s.line === 'lire la tâche');
     assert.deepEqual(planted, { role: 'an action of the agent', line: 'lire la tâche', inputs: [], reference_examples: [{ line: 'read the task', verdict: 'fine' }] },
@@ -655,7 +703,7 @@ try {
     const oneAction = loadJudgeRules(config).find(r => r.template.name === 'one-action');
     const used = verdictKey(oneAction.checks[1], 'commit and push the work');
     const lockBefore = readLock();
-    writeFileSync(lockPath, JSON.stringify({ ...lockBefore, decisions: { ...lockBefore.decisions, [used]: { p: 1, by: 'human' } } }, null, 2) + '\n');
+    writeFileSync(lockPath, `${JSON.stringify({ ...lockBefore, decisions: { ...lockBefore.decisions, [used]: { p: 1, by: 'human' } } }, null, 2)}\n`);
     const printed = await captured(async () => {
       const ok = await bundleAllOnce(config, config.adapters, { projectRoot: proj, outputDir: config.outputDir });
       assert.ok(ok, 'the bundle all is clean');
@@ -671,7 +719,7 @@ try {
     assert.equal(orphans.length, 1, `one line names the decisions no line uses: ${printed}`);
     assert.ok(orphans[0].includes(human) && !orphans[0].includes(used), orphans[0]);
     assert.deepEqual(Object.keys(readLock().decisions).sort(), [human, used].sort(), 'reported, never deleted');
-    writeFileSync(lockPath, JSON.stringify(lockBefore, null, 2) + '\n');
+    writeFileSync(lockPath, `${JSON.stringify(lockBefore, null, 2)}\n`);
     write(alphaFile, alphaLines);
   }
 
@@ -838,6 +886,191 @@ try {
     } finally {
       globalThis.fetch = prevFetch;
       if (prevKey === undefined) delete process.env.TYPESAFE_API_KEY; else process.env.TYPESAFE_API_KEY = prevKey;
+    }
+  }
+
+  // --- the Gemini adapter: Google's request shape; a 400 naming a bad key takes it offline ---
+  {
+    const KEY = 'AIza-FAKE-KEY-0123456789';
+    const prevKey = process.env.GEMINI_API_KEY;
+    const prevFetch = globalThis.fetch;
+    process.env.GEMINI_API_KEY = KEY;
+    const seen = [];
+    let reply = () => null;
+    globalThis.fetch = async (url, init) => {
+      seen.push({ url, init, body: JSON.parse(init.body) });
+      const r = reply();
+      return new Response(JSON.stringify(r.json), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    try {
+      const gemini = geminiJudge();
+      assert.equal(gemini.name, 'gemini');
+      const never = { id: 'r.a.1', statement: 'leave a detail to guess', force: { keyword: 'ALWAYS', level: -1 },
+        criteria: { yes: 'something is left open', no: 'nothing is left open' } };
+      reply = () => ({ json: { answers: { q1: { noul: 0.2, confidence: 0.8 } } } });
+      const out = await gemini.ask('{"line":"x"}', [never]);
+      assert.equal(seen[0].url, 'https://generativelanguage.googleapis.com/v1beta/decisions');
+      const headers = new Headers(seen[0].init.headers);
+      assert.equal(headers.get('x-goog-api-key'), KEY);
+      assert.equal(headers.get('authorization'), null, 'the key travels in its own header only');
+      assert.equal(seen[0].body.model, 'gemini-decision-1');
+      assert.equal(seen[0].body.input, '{"line":"x"}');
+      assert.ok(!('state' in seen[0].body));
+      assert.deepEqual(seen[0].body.questions.q1.criteria, { true_description: 'something is left open', false_description: 'nothing is left open' });
+      assert.equal(out.model, 'gemini-decision-1', 'an answer naming no model: the one sent');
+      assert.ok(Math.abs(out.answers['r.a.1'] - 0.8) < 1e-9, 'a direct question: the rule holds on a no');
+      reply = () => ({ status: 400, json: { error: { message: `API key not valid ${KEY}`, details: [{ reason: 'API_KEY_INVALID' }] } } });
+      await assert.rejects(gemini.ask('x', [never]), e => e.kind === 'offline' && /400/.test(e.message) && !e.message.includes(KEY));
+      reply = () => ({ status: 400, json: { error: { message: 'bad request' } } });
+      await assert.rejects(gemini.ask('x', [never]), e => e.kind === 'line', 'any other 400 fails only the line');
+      delete process.env.GEMINI_API_KEY;
+      const prevHomeDir = process.env.HOME;
+      process.env.HOME = join(root, 'no-key-home');
+      try {
+        await assert.rejects(geminiJudge().ask('x', [never]), e => e.kind === 'offline' && /GEMINI_API_KEY/.test(e.message));
+      } finally {
+        process.env.HOME = prevHomeDir;
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevKey;
+    }
+  }
+
+  // --- a DIMENSION — a library's, or one in an agent's body: its rule lines are judged at their own file:line, its FOR/EACH/STORE never ---
+  {
+    const dproj = join(root, 'dim-proj');
+    write(join(dproj, 'agent-pack.config.mjs'), [
+      'export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],",
+      "  judge: { adapter: { type: 'judge', name: 'fake', ask: (...a) => globalThis.__dimAsk(...a) } },", '};', '',
+    ]);
+    // A test-only rule on the MUST lines the agent keeps itself — a dimension's rules among them.
+    write(join(dproj, 'library', 'templates', 'dim-rule.ap'), [
+      'EXPORT TEMPLATE dim-rule:', '    ABOUT  test rule on MUST lines', '    APPLIES   #judge, #agent', '    SLOTS:',
+      '        rule: TEXT  "a rule the agent keeps"', '            SHOULD  name one thing to do', '    BODY:', '        MUST {rule}', '    :BODY', '',
+    ]);
+    write(join(dproj, 'library', 'templates', 'pseudo-steps.ap'), [
+      'EXPORT TEMPLATE pseudo-steps:', '    ABOUT  the steps of one function', '    SLOTS:',
+      '        name: TEXT "the function"', '        steps: TEXT "what it does, step by step"', '    BODY:', '        {name}: {steps}', '    :BODY', '',
+    ]);
+    write(join(dproj, 'library', 'stores', 'steps-store.ap'), [
+      'IMPORT pseudo-steps FROM @main.templates', '', 'EXPORT STORE steps-store:', '    ABOUT  the steps of each function', '    AS     pseudo-steps', '',
+    ]);
+    write(join(dproj, 'library', 'templates', 'one-unit.ap'), [
+      'EXPORT TEMPLATE one-unit:', '    ABOUT  what to translate', '    SLOTS:', '        what: TEXT "a function"', '',
+    ]);
+    const dimLines = (name, each, rule) => [
+      'IMPORT steps-store FROM @main.stores', 'IMPORT one-unit FROM @main.templates', '',   // 1-3
+      `EXPORT DIMENSION ${name}:`,                                                               // 4
+      '    ABOUT  what each function does, step by step',                                        // 5
+      '    FOR    src/**/*.py',                                                                   // 6
+      `    EACH   ${each}`,                                                                       // 7
+      '    STORE  steps-store',                                                                   // 8
+      `    MUST   ${rule}`,                                                                       // 9
+      '',
+    ];
+    // EACH as a text, and EACH naming a template (the block then keeps only its ref).
+    const textDim = write(join(dproj, 'library', 'dimensions', 'pseudocode.ap'), dimLines('pseudocode', 'function', 'write one step per decision'));
+    const refDim = write(join(dproj, 'library', 'dimensions', 'units.ap'), dimLines('units', 'one-unit', 'write one step per branch'));
+    const coder = write(join(dproj, 'agents', 'standalone', 'coder.ap'), [
+      'IMPORT pseudocode FROM @main.dimensions', 'IMPORT units FROM @main.dimensions', 'IMPORT steps-store FROM @main.stores', '',   // 1-4
+      'EXPORT AGENT coder AS coder-role:', '    ABOUT    coder', '    MANDATE  understand the code', '',                                 // 5-8
+      '    DIMENSION helpers:',                                                                                                         // 9
+      '        ABOUT    the helpers each module offers',                                                                                // 10
+      '        FOR      src/**/*.py',                                                                                                   // 11
+      '        EACH     exported function',                                                                                             // 12
+      '        STORE    steps-store',                                                                                                   // 13
+      '        MUST     write one entry per helper',                                                                                    // 14
+      '',
+      '    @WITH pseudocode, units, helpers:',                                                                                          // 16
+      '        SHOULD   read them before changing a function',                                                                          // 17
+      '',
+      'ROLE coder-role:', '    ABOUT   a reader of code', '    ALWAYS  read before you change', '',
+    ]);
+    const dimAsks = [];
+    globalThis.__dimAsk = async (state, checks, model) => {
+      dimAsks.push({ state: lineOf(state), ids: checks.map(c => c.id) });
+      const fails = id => /^dim-rule\./.test(id);
+      return { model: model ?? 'fake-1.0', answers: Object.fromEntries(checks.map(c => [c.id, fails(c.id) ? 0.1 : 0.95])) };
+    };
+    process.chdir(dproj);
+    try {
+      const dconfig = await loadConfig([]);
+      const lib = join(dproj, 'library');
+      const run = openJudgeRun(dconfig, dproj);
+      await bundleAgentObject({
+        agentName: 'coder', agentFile: join(dproj, 'agents', 'standalone', 'coder.ap'), agentDir: join(dproj, 'agents', 'standalone'),
+        projectRoot: dproj, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false }, judge: run,
+      });
+      assert.deepEqual(run.warnings.filter(w => w.code.startsWith('dim-rule.')).map(w => `${w.file}:${w.line}:${w.col} ${w.severity} [${w.code}]`).sort(), [
+        `${textDim}:9:5 warning [dim-rule.rule.1]`,
+        `${refDim}:9:5 warning [dim-rule.rule.1]`,
+        `${coder}:14:9 warning [dim-rule.rule.1]`,
+      ].sort(), 'each dimension\'s MUST line is judged, at its own file:line — in the agent\'s body too');
+      const ruleStates = dimAsks.filter(a => a.ids.some(id => id.startsWith('dim-rule.'))).map(a => a.state).sort();
+      assert.deepEqual(ruleStates, ['write one entry per helper', 'write one step per branch', 'write one step per decision'], 'the MUST rule asks only the dimensions\' rule lines');
+      const asked = new Set(dimAsks.map(a => a.state));
+      for (const text of ['src/**/*.py', 'steps-store', 'function', 'one-unit', 'pseudo-steps', 'what each function does, step by step']) {
+        assert.ok(!asked.has(text), `a dimension's ${text} line is never judged: ${[...asked].join(' | ')}`);
+      }
+      const atMeta = run.warnings.filter(w => ((w.file === textDim || w.file === refDim) && w.line !== 9) || (w.file === coder && w.line >= 9 && w.line <= 13));
+      assert.deepEqual(atMeta, [], 'no rule diagnostic lands on a FOR, EACH, STORE or ABOUT line');
+      finishJudgeRun(run, { prune: false });
+      // A dimension declared in an agent's body is that agent's file: its verdicts land in the agent's unit.
+      const coderUnit = JSON.parse(readFileSync(join(dproj, '.agent-pack', 'units', 'agents', 'standalone', 'coder.ap.json'), 'utf-8'));
+      const line14 = coderUnit.diagnostics.find(d => d.line === 14 && d.code === 'dim-rule.rule.1');
+      assert.ok(line14, `coder.ap.json holds the line-14 diagnostic: ${JSON.stringify(coderUnit.diagnostics)}`);
+      assert.equal(coderUnit.verdicts[line14.data.key]?.p, 0.1, 'and its verdict');
+    } finally {
+      process.chdir(proj);
+      delete globalThis.__dimAsk;
+    }
+  }
+
+  // --- an ENUM rule judges the lines of each of its keywords, whatever their force — and no other line ---
+  {
+    const eproj = join(root, 'enum-proj');
+    write(join(eproj, 'agent-pack.config.mjs'), [
+      'export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],",
+      "  judge: { adapter: { type: 'judge', name: 'fake', ask: (...a) => globalThis.__enumAsk(...a) } },", '};', '',
+    ]);
+    write(join(eproj, 'library', 'templates', 'one-thing.ap'), [
+      'EXPORT TEMPLATE one-thing:', '    ABOUT  test rule on DO and ALWAYS lines', '    APPLIES   #judge, #agent', '    SLOTS:',
+      '        keyword: ENUM[DO, ALWAYS]  "the keyword of the line"',
+      '        rule: TEXT  "what the agent does"', '            SHOULD  name one thing', '    BODY:', '        {keyword} {rule}', '    :BODY', '',
+    ]);
+    const agent = write(join(eproj, 'agents', 'standalone', 'worker.ap'), [
+      'EXPORT AGENT worker AS worker-role:', '    ABOUT    worker', '    MANDATE  do the work',   // 1-3
+      '    DO      read the task',                                                                // 4
+      '    NEVER   push or open a pull request',                                                  // 5
+      '    MUST    keep the tests green',                                                         // 6
+      '',
+      'ROLE worker-role:', '    ABOUT   a worker', '    ALWAYS  test first', '',
+    ]);
+    const enumAsks = [];
+    globalThis.__enumAsk = async (state, checks, model) => {
+      if (checks.some(c => c.id.startsWith('one-thing.'))) enumAsks.push(lineOf(state));
+      const p = state === 'push or open a pull request' ? 0.1 : 0.95;
+      return { model: model ?? 'fake-1.0', answers: Object.fromEntries(checks.map(c => [c.id, p])) };
+    };
+    process.chdir(eproj);
+    try {
+      const econfig = await loadConfig([]);
+      const lib = join(eproj, 'library');
+      const run = openJudgeRun(econfig, eproj);
+      await bundleAgentObject({
+        agentName: 'worker', agentFile: agent, agentDir: join(eproj, 'agents', 'standalone'),
+        libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false }, judge: run,
+      });
+      const asked = new Set(enumAsks);   // the lines the test rule asked about — the builtin rules ask too
+      for (const text of ['read the task', 'push or open a pull request', 'test first']) assert.ok(asked.has(text), `a ${text} line is judged: ${[...asked].join(' | ')}`);
+      assert.ok(!asked.has('keep the tests green'), 'a MUST line is no line of the rule');
+      assert.deepEqual(run.warnings.filter(w => w.code.startsWith('one-thing.')).map(w => `${w.file}:${w.line} ${w.severity} [${w.code}]`),
+        [`${agent}:5 warning [one-thing.rule.1]`], 'a NEVER line is an ALWAYS line: judged and reported at its own line');
+      finishJudgeRun(run, { prune: false });
+    } finally {
+      process.chdir(proj);
+      delete globalThis.__enumAsk;
     }
   }
 

@@ -1,25 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { existsSync, readFileSync } from 'fs';
-import { lex, Token, Keyword, KEYWORDS } from './lexer.js';
+import { DECORATOR_MARK, decoratorOf, decoratorItemError, splitDecoratorRest, unknownDecoratorMessage } from './decorators.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { isFree, isKeyword, isSilent } from './tokenKinds.js';
+import { FORMULAS, fill } from './formulas.js';
+import { lex, lexRaw, type Token, type Keyword, KEYWORDS, GLOBS_LINE, DOMAIN_LINES, isTriggerKind, opensBlock, splitControl, type DimensionLine, type DomainLine } from './lexer.js';
+import { parseDomainLine, domainLineIssue } from './domains.js';
 import { ACTION_VERBS } from './actionVerbs.js';
 import { desugar } from './desugar.js';
-import { TAG_RE } from './services/tags.js';
-import { getFamilyBases, getIntroByKeyword, forceLevelBaseOf, forceLevelFamilies, toCanonicalKeyword } from './forceLevelConfig.js';
+import { parseApplies, PERIMETER_FORMS, PERIMETER_KINDS } from './services/tags.js';
+import { getFamilyBases, getIntroByKeyword, forceLevelBaseOf, splitBangs, forceLevelFamilies, toCanonicalKeyword, isRuleKeyword } from './forceLevelConfig.js';
 import { enumPrimitiveFor } from './primitives.js';
-import { BLOCK_CONTRACTS, BlockContract, VAR_BLOCK } from './blockContracts.js';
-import { parseBlocks, type Block, type Node } from './parseBlocks.js';
+import { BLOCK_CONTRACTS, type BlockContract, VAR_BLOCK } from './blockContracts.js';
+import { TEAM_KEY } from './services/teamMetadata.js';
+import { parseBlocks, agentNestedBlocks, exportedVar, readExportedVar, isExportedVar, type Block, type Node, type Line } from './parseBlocks.js';
 import { isExportFile } from './services/text.js';
-import { parseAgentSignature } from './definitionArgs.js';
-import { kindFromDir, unitNameFromPath } from './ingest.js';
-import { BLOCK_TYPES, blockTypeOf, EXPORT_MODIFIER } from './blockTypes.js';
+import { agentAsText } from './definitionArgs.js';
+import { isDelegationVerb, delegationLineErrors, waitLineErrors, markLineErrors, concurrencyErrors, parseDelegation, WAIT_VERB, MARK_VERB } from './delegation.js';
+import { kindFromDir, unitNameFromPath, type IngestKind } from './ingest.js';
+import { plugins, pluginOf, pluginOfKey, recordOfLines, lineIssues } from './plugins.js';
+import { BLOCK_TYPES, blockTypeOf, EXPORT_MODIFIER, AGENT_KEYS, PLUGIN_KEY, OPERATION_KEY, MAIN_KEY } from './blockTypes.js';
 import { COMPUTE_SECTIONS, executorMark, returnShape, splitExecutorMark } from './executor.js';
 import { parseTypeSpec } from './shapeSchema.js';
-import { STORE_LIFETIMES } from './storeTypes/types.js';
+import { SLOT_LINE_RE, slotsLineClass } from './shapeCompiler.js';
+import { TEMPLATE_REGIONS, SLOTS_REGION, FREE_ROLE, freeLineRoles, slotsLineHolds } from './regions.js';
+import { STORE_LIFETIMES } from './storeDrivers/types.js';
 import { stripTrailingColon, buildTree, type Node as TreeNode } from './bundlers/renderTree.js';
-import { condCheckOf, type CheckKind, type CheckSite } from './check.js';
-import { parseVarLine, isVarKeyword, splitBy, splitInto, takesInto, readsOf, NO_PLAYBOOK_VARIABLES } from './vars.js';
-import { VARS_FILE, isVarsFile, parseVarsAp } from './varsAp.js';
+import { CHECK_KINDS, condCheckOf, checkedKeyword, sugaredHead, splitMax, maxIssue, type CheckKind, type CheckSite } from './check.js';
+import { parseVarLine, parseEachHead, isVarKeyword, splitBy, splitInto, takesInto, readsOf } from './vars.js';
+import { splitList, spacedListError, WORD_LIST_LINES } from './lists.js';
 
 export interface LintError {
   file: string;
@@ -37,32 +46,22 @@ export interface LintError {
   data?: Record<string, unknown>;
 }
 
-export interface LintOptions {
-  maxLineLength?: number;
-}
-
-const DEFAULT_MAX_LINE_LENGTH = 120;
-
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
 
 /**
- * Validate a TAGS payload using the shared TAG_RE from tags.ts.
- *
- * TAG_RE enforces the `.ap` DSL contract: `#` + alphanumeric start + only
- * alphanumeric/hyphen chars. No commas, slashes, underscores, or missing `#`.
+ * Validate an APPLIES payload through the one reader of the line
+ * (`parseApplies`, src/services/tags.ts): every token a `#tag` — `#` + an
+ * alphanumeric start + alphanumerics and hyphens — or a perimeter.
  */
-function validateTagsPayload(rest: string): string | null {
-  const trimmed = rest.trim();
-  if (!trimmed) return 'TAGS payload is empty — provide at least one #hashtag';
-  const tokens = trimmed.split(/\s+/);
-  for (const tok of tokens) {
-    if (!TAG_RE.test(tok)) {
-      return `TAGS token "${tok}" is invalid — expected classic flat hashtag like #kebab-slug (no commas, slashes, or missing #)`;
-    }
-  }
-  return null;
+function validateAppliesPayload(rest: string): string | null {
+  if (!rest.trim()) return `APPLIES payload is empty — provide at least one #hashtag, or ${PERIMETER_FORMS}`;
+  const spaced = spacedListError('APPLIES', rest);
+  if (spaced) return spaced;
+  const [tok] = parseApplies([rest]).invalid;
+  return tok === undefined ? null
+    : `APPLIES token "${tok}" is invalid — expected a classic flat hashtag like #kebab-slug (no slashes, no missing #), or ${PERIMETER_FORMS}`;
 }
 
 function validateTriggerContent(content: string): string | null {
@@ -76,34 +75,23 @@ function validateTriggerContent(content: string): string | null {
       return 'AND must join non-empty conditions on both sides';
     }
     const parts = trimmed.split(/\s+AND\s+/);
-    if (parts.length < 2 || parts.some(p => !p.trim())) {
+    if (parts.length < 2 || parts.some(part => !part.trim())) {
       return 'AND must join non-empty conditions on both sides';
     }
   }
   return null;
 }
 
-function quoteRaw(t: Token): string {
-  if (t.kind === 'blank') return '';
-  return ('raw' in t ? t.raw : '').trim().slice(0, 60);
-}
-
-function lengthErrors(file: string, tokens: Token[], maxLen: number): LintError[] {
-  const errors: LintError[] = [];
-  for (const t of tokens) {
-    const raw = 'raw' in t ? t.raw : '';
-    if (raw.length > maxLen) {
-      errors.push({ file, line: t.line, message: `line exceeds max length of ${maxLen} (${raw.length} chars)` });
-    }
-  }
-  return errors;
+function quoteRaw(token: Token): string {
+  if (token.kind === 'blank') return '';
+  return ('raw' in token ? token.raw : '').trim().slice(0, 60);
 }
 
 function nextSubstantive(tokens: Token[], from: number): number {
-  for (let j = from; j < tokens.length; j++) {
-    const t = tokens[j];
-    if (t.kind === 'blank' || t.kind === 'comment' || t.kind === 'rawLine') continue;
-    return j;
+  for (let tokenIndex = from; tokenIndex < tokens.length; tokenIndex++) {
+    const token = tokens[tokenIndex];
+    if (token.kind === 'blank' || token.kind === 'comment') continue;
+    return tokenIndex;
   }
   return -1;
 }
@@ -112,7 +100,7 @@ function nextSubstantive(tokens: Token[], from: number): number {
 // Block-scoped metadata model (EXPORT) — TRANSITIONAL
 //
 // The exportable unit is a top-level `EXPORT <KIND> <name>:` block: its metadata
-// (ABOUT/TAGS/APPLIES) lives in block scope, not at file-top. A file that uses
+// (ABOUT/APPLIES) lives in block scope, not at file-top. A file that uses
 // EXPORT blocks takes the block-scoped lint path; a legacy file (file-top
 // metadata, no EXPORT block) keeps the current file-top path unchanged.
 //
@@ -121,7 +109,7 @@ function nextSubstantive(tokens: Token[], from: number): number {
 // ---------------------------------------------------------------------------
 
 /** Metadata keywords that, in an EXPORT file, must live inside a block, not at file-top. */
-const METADATA_KEYWORDS = new Set<Keyword>(['ABOUT', 'TAGS', 'APPLIES', 'SCOPE']);
+const METADATA_KEYWORDS = new Set<Keyword>(['ABOUT', 'APPLIES']);
 
 interface ExportModel {
   /** True when any top-level block carries the EXPORT modifier. */
@@ -139,7 +127,7 @@ interface ExportModel {
 
 /**
  * Derive the EXPORT-mode model from a single parse. Validates two block-scoped
- * rules — every exported block needs an ABOUT child (TAGS optional, APPLIES/WHEN
+ * rules — every exported block needs an ABOUT child (APPLIES optional, WHEN
  * children valid); file-top metadata outside a block is an error — and collects
  * the unit-body line set used to scope the body walk. Metadata inside a private
  * (non-exported) block is permitted and inert.
@@ -154,29 +142,41 @@ function buildExportModel(file: string, body: string, tokens: Token[]): ExportMo
 
   for (const block of blocks) {
     let hasAbout = false;
-    for (const child of block.children) {
-      if (child.type === 'line') {
-        unitBodyLines.add(child.line);
-        if (child.keyword === 'ABOUT') hasAbout = true;
-      }
+    for (const child of unitBodyOf(block.children)) {
+      unitBodyLines.add(child.line);
+      if (child.keyword === 'ABOUT') hasAbout = true;
     }
-    if (block.exported && !hasAbout) {
+    // An exported VAR is one line with no body: its declaration says what it is.
+    if (block.exported && !hasAbout && !isExportedVar(block)) {
       errors.push({ file, line: block.startLine, message: 'exported block requires ABOUT' });
     }
   }
 
   // A metadata keyword at indent 0 cannot be a block child (children indent
   // further than their block opener), so it is necessarily a file-top stray.
-  for (const t of tokens) {
-    if (t.kind === 'keyword' && t.indent === 0 && METADATA_KEYWORDS.has(t.keyword)) {
+  for (const token of tokens) {
+    if (token.kind === 'keyword' && token.indent === 0 && METADATA_KEYWORDS.has(token.keyword)) {
       errors.push({
-        file, line: t.line,
-        message: `${t.keyword} at file-top is not allowed in a file using EXPORT blocks — move it inside the block`,
+        file, line: token.line,
+        message: `${token.keyword} at file-top is not allowed in a file using EXPORT blocks — move it inside the block`,
       });
     }
   }
 
   return { usesExport, unitBodyLines, errors };
+}
+
+/**
+ * A unit's body as a `topLevelOnly` spec walks it: its line-children, and each
+ * `ELSE:` head with the lines beneath it — an ELSE is no block of its own but the
+ * second branch of the IF before it, so its head (whose body the spec checks) and
+ * its lines stand in the body the IF stands in.
+ */
+function unitBodyOf(children: readonly Node[]): { line: number; keyword: string }[] {
+  return children.flatMap(child => {
+    if ('keyword' in child) return [child];
+    return child.key === 'ELSE' ? [{ line: child.startLine, keyword: child.key }, ...unitBodyOf(child.children)] : [];
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -237,10 +237,9 @@ function handlerFor(spec: LintSpec, keyword: Keyword): KeywordHandler | undefine
   return base !== null ? spec.keywords.get(base as Keyword) : undefined;
 }
 
-function runLint(spec: LintSpec, file: string, body: string, options: LintOptions): LintError[] {
-  const maxLen = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
+function runLint(spec: LintSpec, file: string, body: string): LintError[] {
   const tokens = desugar(lex(body));
-  const errors: LintError[] = lengthErrors(file, tokens, maxLen);
+  const errors: LintError[] = [];
 
   // TRANSITIONAL: EXPORT-block files lint metadata in block scope, not file-top.
   // While the ~146 library files still carry file-top metadata they take the
@@ -253,40 +252,40 @@ function runLint(spec: LintSpec, file: string, body: string, options: LintOption
   const state: State = {};
   const ctx: LintCtx = {
     file, spec, tokens, errors, state, index: 0,
-    unexpected: t => errors.push({ file, line: t.line, message: spec.unexpected(t) }),
+    unexpected: token => errors.push({ file, line: token.line, message: spec.unexpected(token) }),
   };
 
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (t.kind === 'blank' || t.kind === 'comment' || t.kind === 'rawLine') continue;
+  for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex++) {
+    const token = tokens[tokenIndex];
+    if (token.kind === 'blank' || token.kind === 'comment') continue;
     if (ex.usesExport) {
       // The `EXPORT <KIND> <name>:` opener lexes as a blockOpener; in an EXPORT
       // file it is the unit header, not an unexpected line.
-      if (t.kind === 'blockOpener') continue;
+      if (token.kind === 'blockOpener') continue;
       // A `topLevelOnly` spec validates only unit-body statements, never nested
       // sub-block bodies (SLOTS, IF/ELSE). The unit body now lives one level
       // deeper inside the EXPORT block, so scope to its direct children.
-      if (spec.topLevelOnly && !ex.unitBodyLines.has(t.line)) continue;
-    } else if (spec.topLevelOnly && t.indent >= 2) {
+      if (spec.topLevelOnly && !ex.unitBodyLines.has(token.line)) continue;
+    } else if (spec.topLevelOnly && token.indent >= 2) {
       continue;
     }
 
     // Inline block openers (e.g. `ROLE <role>:`) are unit headers, not body
     // statements: their bodies are validated by the inline-block path. Accept
     // them when the spec opts in, regardless of indent skipping above.
-    if (spec.acceptBlockOpeners && t.kind === 'blockOpener') continue;
+    if (spec.acceptBlockOpeners && token.kind === 'blockOpener') continue;
 
-    ctx.index = i;
+    ctx.index = tokenIndex;
 
-    if (t.kind === 'keyword') {
-      const handler = handlerFor(spec, t.keyword);
-      if (handler) { handler(t, ctx); continue; }
-    } else if (t.kind === 'procRef' && spec.procRef) {
-      spec.procRef(t, ctx);
+    if (token.kind === 'keyword') {
+      const handler = handlerFor(spec, token.keyword);
+      if (handler) { handler(token, ctx); continue; }
+    } else if (token.kind === 'procRef' && spec.procRef) {
+      spec.procRef(token, ctx);
       continue;
     }
 
-    ctx.unexpected(t);
+    ctx.unexpected(token);
   }
 
   if (ex.usesExport) {
@@ -311,8 +310,8 @@ function runLint(spec: LintSpec, file: string, body: string, options: LintOption
 const passthrough: KeywordHandler = () => { /* metadata; accept silently */ };
 
 /** ABOUT handler: require non-empty rest and flag state.hasAbout. */
-const aboutHandler: KeywordHandler = (t, ctx) => {
-  if (!t.rest) { ctx.unexpected(t); return; }
+const aboutHandler: KeywordHandler = (token, ctx) => {
+  if (!token.rest) { ctx.unexpected(token); return; }
   ctx.state.hasAbout = true;
 };
 
@@ -321,94 +320,82 @@ function checkAbout(state: State, errors: LintError[], file: string): void {
   if (!state.hasAbout) errors.push({ file, line: 1, message: 'missing ABOUT' });
 }
 
-/** TAGS: validate classic flat hashtag payload, accept silently when valid. */
-const tagsHandler: KeywordHandler = (t, ctx) => {
-  const err = validateTagsPayload(t.rest);
-  if (err) ctx.errors.push({ file: ctx.file, line: t.line, message: err });
+/** APPLIES: validate its hashtag / perimeter payload, accept silently when valid. */
+const appliesHandler: KeywordHandler = (token, ctx) => {
+  const err = validateAppliesPayload(token.rest);
+  if (err) ctx.errors.push({ file: ctx.file, line: token.line, message: err });
 };
 
 /** Keyword is allowed iff `rest` is non-empty. Empty rest → unexpected. No state effect. */
-const accept: KeywordHandler = (t, ctx) => {
-  if (!t.rest) ctx.unexpected(t);
+const accept: KeywordHandler = (token, ctx) => {
+  if (!token.rest) ctx.unexpected(token);
 };
 
 /** Same as `accept` but bumps a counter on `state[key]` when rest is present. */
-const counts = (key: string): KeywordHandler => (t, ctx) => {
-  if (!t.rest) { ctx.unexpected(t); return; }
+const counts = (key: string): KeywordHandler => (token, ctx) => {
+  if (!token.rest) { ctx.unexpected(token); return; }
   ctx.state[key] = ((ctx.state[key] as number | undefined) ?? 0) + 1;
 };
 
 /** Same as `accept` but sets `state[key] = true` when rest is present. */
-const flags = (key: string): KeywordHandler => (t, ctx) => {
-  if (!t.rest) { ctx.unexpected(t); return; }
+const flags = (key: string): KeywordHandler => (token, ctx) => {
+  if (!token.rest) { ctx.unexpected(token); return; }
   ctx.state[key] = true;
 };
 
 /** WHEN/IF-style trigger: validate content, prefix label in errors, optional state effect. */
 function triggerHandler(label: 'WHEN' | 'IF', onAccept?: (state: State) => void): KeywordHandler {
-  return (t, ctx) => {
+  return (token, ctx) => {
     onAccept?.(ctx.state);
-    const err = validateTriggerContent(t.rest);
-    if (err) ctx.errors.push({ file: ctx.file, line: t.line, message: `${label} trigger: ${err}` });
+    const err = validateTriggerContent(token.rest);
+    if (err) ctx.errors.push({ file: ctx.file, line: token.line, message: `${label} trigger: ${err}` });
   };
 }
 
 /**
- * IF/ELSE/UNTIL line at `index`: its IF or UNTIL condition is valid, an ELSE
- * comes right after an IF in the same body, and its body is indented ≥ 2 deeper.
+ * IF/ELSE/UNTIL line at `index`: its IF or UNTIL condition is valid, and its
+ * body is indented ≥ 2 deeper. Where an ELSE stands is checkVocabulary's (elseChainError).
  */
-function ifElseErrors(t: KeywordToken, tokens: Token[], index: number, file: string): LintError[] {
+function ifElseErrors(token: KeywordToken, tokens: Token[], index: number, file: string): LintError[] {
   const errors: LintError[] = [];
-  if (t.keyword === 'IF' || t.keyword === 'UNTIL') {
-    const err = validateTriggerContent(t.rest);
-    if (err) errors.push({ file, line: t.line, message: `${t.keyword} trigger: ${err}` });
-  }
-  if (t.keyword === 'ELSE') {
-    // An ELSE is the second branch of an IF before it in the same body (the document
-    // builder binds it to the last one) — never a line of its own.
-    let hasIf = false;
-    for (let j = index - 1; j >= 0 && !hasIf; j--) {
-      const p = tokens[j];
-      if (p.kind === 'blank' || p.kind === 'comment' || p.kind === 'rawLine' || p.indent > t.indent) continue;
-      if (p.indent < t.indent) break;
-      hasIf = p.kind === 'keyword' && p.keyword === 'IF';
-    }
-    if (!hasIf) errors.push({ file, line: t.line, message: 'ELSE must follow an IF in the same body' });
+  if (token.keyword === 'IF' || token.keyword === 'UNTIL') {
+    const err = validateTriggerContent(token.rest);
+    if (err) errors.push({ file, line: token.line, message: `${token.keyword} trigger: ${err}` });
   }
   const next = nextSubstantive(tokens, index + 1);
-  if (next === -1 || tokens[next].indent < t.indent + 2) {
-    const head = t.keyword === 'UNTIL' ? 'UNTIL' : 'IF/ELSE';
-    errors.push({ file, line: t.line, message: `${head} block body must be indented (Python-style): "${quoteRaw(t)}"` });
+  if (next === -1 || tokens[next].indent < token.indent + 2) {
+    const head = token.keyword === 'UNTIL' ? 'UNTIL' : 'IF/ELSE';
+    errors.push({ file, line: token.line, message: `${head} block body must be indented (Python-style): "${quoteRaw(token)}"` });
   }
   return errors;
 }
 
 /** IF/ELSE block: validate IF trigger and require ≥ 2-deeper indent on the body. */
-const ifElseHandler: KeywordHandler = (t, ctx) => {
-  ctx.errors.push(...ifElseErrors(t, ctx.tokens, ctx.index, ctx.file));
+const ifElseHandler: KeywordHandler = (token, ctx) => {
+  ctx.errors.push(...ifElseErrors(token, ctx.tokens, ctx.index, ctx.file));
 };
 
 /** Header keyword (PROCEDURE, TEMPLATE): bump counter on `state[key]`, optional first-time capture. */
 function headerHandler(stateKey: string, onFirst?: (t: KeywordToken, state: State) => void): KeywordHandler {
-  return (t, ctx) => {
-    if (!t.rest) { ctx.unexpected(t); return; }
+  return (token, ctx) => {
+    if (!token.rest) { ctx.unexpected(token); return; }
     const prior = (ctx.state[stateKey] as number | undefined) ?? 0;
     ctx.state[stateKey] = prior + 1;
-    if (prior === 0) onFirst?.(t, ctx.state);
+    if (prior === 0) onFirst?.(token, ctx.state);
   };
 }
 
 /** Compose two handlers: run both when keyword matches. */
 function compose(...hs: KeywordHandler[]): KeywordHandler {
-  return (t, ctx) => { for (const h of hs) h(t, ctx); };
+  return (token, ctx) => { for (const handler of hs) handler(token, ctx); };
 }
 
 /** Standard "no header / too many headers" finalizer. */
 function checkHeaderCount(stateKey: string, name: string) {
   return (state: State, errors: LintError[], file: string) => {
-    const n = (state[stateKey] as number | undefined) ?? 0;
-    if (n === 0) errors.push({ file, line: 1, message: `${name} has no ${stateKey} header` });
-    if (n > 1)  errors.push({ file, line: 1, message: `${name} has ${n} ${stateKey} headers (expected 1)` });
+    const count = (state[stateKey] as number | undefined) ?? 0;
+    if (count === 0) errors.push({ file, line: 1, message: `${name} has no ${stateKey} header` });
+    if (count > 1)  errors.push({ file, line: 1, message: `${name} has ${count} ${stateKey} headers (expected 1)` });
   };
 }
 
@@ -422,8 +409,8 @@ function checkHeaderCount(stateKey: string, name: string) {
 
 /** A keyword→handler that rejects the keyword with `message`, pointing home. */
 function makeRejectHandler(keyword: Keyword, message: string): readonly [Keyword, KeywordHandler] {
-  return [keyword, (t, ctx) => {
-    ctx.errors.push({ file: ctx.file, line: t.line, message });
+  return [keyword, (token, ctx) => {
+    ctx.errors.push({ file: ctx.file, line: token.line, message });
   }] as const;
 }
 
@@ -482,7 +469,13 @@ const roleIdentityEntries = ROLE_IDENTITY_KEYWORDS.map(
  * These keywords are only valid in a flow. Every other file kind must
  * reject them with a clear error pointing at the correct home.
  */
-const FLOW_ONLY_KEYWORDS: Keyword[] = ['FLOW', 'STEP', 'PARALLEL'];
+const FLOW_ONLY_KEYWORDS: Keyword[] = ['FLOW', 'STEP'];
+
+/** The metadata every unit's file opens with — its ABOUT and its APPLIES line. */
+const unitMetadataEntries: [Keyword, KeywordHandler][] = [
+  ['ABOUT',   aboutHandler],
+  ['APPLIES', appliesHandler],
+];
 
 const flowOnlyEntries = FLOW_ONLY_KEYWORDS.map(
   kw => makeRejectHandler(kw, `${kw} is only allowed in a flow`),
@@ -499,10 +492,7 @@ const POLICY_ASSERTION_KEYWORDS: Keyword[] = ['ALWAYS'];
 const POLICY_SPEC: LintSpec = {
   topLevelOnly: false,
   keywords: new Map<Keyword, KeywordHandler>([
-    ['ABOUT',   aboutHandler],
-    ['SCOPE',   passthrough],
-    ['APPLIES', passthrough],
-    ['TAGS',    tagsHandler],
+    ...unitMetadataEntries,
     ...POLICY_ASSERTION_KEYWORDS.map(kw => [kw, flags('hasAssertion')] as const),
     // INVARIANT: every file-kind spec except role and agent must include both
     // agentOnlyEntries and roleIdentityEntries — identity keywords are only
@@ -511,44 +501,13 @@ const POLICY_SPEC: LintSpec = {
     ...roleIdentityEntries,
     ...flowOnlyEntries,
   ]),
-  unexpected: t => `unexpected line in a policy (expected ALWAYS/NEVER or metadata): "${quoteRaw(t)}"`,
+  unexpected: token => `unexpected line in a policy (expected ALWAYS/NEVER or metadata): "${quoteRaw(token)}"`,
   finalize: (state, errors, file) => {
     if (!state.hasAssertion) errors.push({ file, line: 1, message: 'policy has no ALWAYS or NEVER assertion' });
   },
 };
 
-// Force-level family bases (post-desugar), plus DO. handlerFor() expands each
-// base to all its declensions at lookup time — no enumeration needed here.
-const PLAYBOOK_ACTION_KEYWORDS: Keyword[] = [...ACTION_VERBS, ...getFamilyBases()];
-const PLAYBOOK_FLOW_KEYWORDS: Keyword[] = ['UNTIL', 'RUN', 'IMPORT'];
-
-const PLAYBOOK_SPEC: LintSpec = {
-  topLevelOnly: true,
-  keywords: new Map<Keyword, KeywordHandler>([
-    ['ABOUT',   aboutHandler],
-    ['SCOPE',   passthrough],
-    ['APPLIES', passthrough],
-    ['TAGS',    tagsHandler],
-    ['WHEN',  triggerHandler('WHEN', s => { s.whenCount = ((s.whenCount as number) ?? 0) + 1; })],
-    ['IF',    ifElseHandler],
-    ['ELSE',  ifElseHandler],
-    ...PLAYBOOK_ACTION_KEYWORDS.map(kw => [kw, counts('doCount')] as const),
-    ...PLAYBOOK_FLOW_KEYWORDS.map(kw => [kw, accept] as const),
-    // A playbook takes no VAR yet — it has no executable; the error is checkVocabulary's.
-    ['VAR', passthrough],
-    ...agentOnlyEntries,
-    ...roleIdentityEntries,
-    ...flowOnlyEntries,
-  ]),
-  procRef: (_t, ctx) => { ctx.state.doCount = ((ctx.state.doCount as number) ?? 0) + 1; },
-  unexpected: t => `unexpected line in a playbook (expected WHEN/force-level/DO/IF/ELSE/RUN/@ref or metadata): "${quoteRaw(t)}"`,
-  finalize: (state, errors, file) => {
-    if (!state.whenCount) errors.push({ file, line: 1, message: 'playbook has no WHEN trigger' });
-    if (!state.doCount)   errors.push({ file, line: 1, message: 'playbook has no DO action' });
-  },
-};
-
-// Force-level family bases — the list roles and playbooks admit — plus the
+// Force-level family bases — the list roles admit — plus the
 // action/flow keywords. handlerFor expands each base to all its declensions:
 // `AS <shape>` declares the procedure's output, `NEVER …`/`MUST! …` are its rules.
 const PROCEDURE_FLOW_KEYWORDS: Keyword[] = ['IMPORT', ...ACTION_VERBS, 'VAR', 'UNTIL', 'RUN', ...getFamilyBases()];
@@ -556,10 +515,7 @@ const PROCEDURE_FLOW_KEYWORDS: Keyword[] = ['IMPORT', ...ACTION_VERBS, 'VAR', 'U
 const PROCEDURE_SPEC: LintSpec = {
   topLevelOnly: true,
   keywords: new Map<Keyword, KeywordHandler>([
-    ['ABOUT',   aboutHandler],
-    ['SCOPE',     passthrough],
-    ['APPLIES',   passthrough],
-    ['TAGS',      tagsHandler],
+    ...unitMetadataEntries,
     ['PROCEDURE', headerHandler('PROCEDURE')],
     ['IF',        ifElseHandler],
     ['ELSE',      ifElseHandler],
@@ -573,7 +529,7 @@ const PROCEDURE_SPEC: LintSpec = {
     ...flowOnlyEntries,
   ]),
   procRef: () => { /* allowed, no count */ },
-  unexpected: t => `unexpected line in a procedure: "${quoteRaw(t)}"`,
+  unexpected: token => `unexpected line in a procedure: "${quoteRaw(token)}"`,
   finalize: checkHeaderCount('PROCEDURE', 'procedure'),
 };
 
@@ -588,10 +544,7 @@ const ROLE_SPEC: LintSpec = {
   topLevelOnly: false,
   acceptBlockOpeners: true,
   keywords: new Map<Keyword, KeywordHandler>([
-    ['ABOUT',     aboutHandler],
-    ['SCOPE',     passthrough],
-    ['APPLIES',   passthrough],
-    ['TAGS',      tagsHandler],
+    ...unitMetadataEntries,
     // The block name IS the role; ROLE is the block opener (a `ROLE <name>:`
     // header), never an identity attribute. EXPERTISE (0-1) is the only
     // identity attribute a role declares; an AGENT binds the role by name and
@@ -599,17 +552,17 @@ const ROLE_SPEC: LintSpec = {
     ['ROLE',      headerHandler('roleCount')],
     ['EXPERTISE', counts('expertiseCount')],
     ['EXTENDS',   counts('extendsCount')],
-    ['WHEN',      triggerHandler('WHEN', s => { s.hasRule = true; })],
+    ['WHEN',      triggerHandler('WHEN', state => { state.hasRule = true; })],
     ...ROLE_RULE_KEYWORDS.map(kw => [kw, compose(accept, flags('hasRule'))] as const),
-    // IF/ELSE heads take the shared branch check: a bare `ELSE` has no rest, so
-    // the generic rule-line handler above would reject it. Listed after the
-    // spread, they override its entries.
+    // IF/ELSE heads take the shared branch check — an ELSE right after its IF,
+    // a body beneath — not the generic rule-line handler above. Listed after
+    // the spread, they override its entries.
     ['IF',        compose(ifElseHandler, flags('hasRule'))],
     ['ELSE',      ifElseHandler],
     ...agentOnlyEntries,
     ...flowOnlyEntries,
   ]),
-  unexpected: t => `unexpected line in a role (expected EXPERTISE/ALWAYS/NEVER/WHEN/DO, EXTENDS, or metadata): "${quoteRaw(t)}"`,
+  unexpected: token => `unexpected line in a role (expected EXPERTISE/ALWAYS/NEVER/WHEN/DO, EXTENDS, or metadata): "${quoteRaw(token)}"`,
   finalize: (state, errors, file) => {
     if (!state.hasRule) errors.push({ file, line: 1, message: 'role has no rules (ALWAYS/NEVER/WHEN/DO)' });
     const ext = (state.extendsCount as number | undefined) ?? 0;
@@ -622,23 +575,20 @@ const ROLE_SPEC: LintSpec = {
 const TEMPLATE_SPEC: LintSpec = {
   topLevelOnly: true,
   keywords: new Map<Keyword, KeywordHandler>([
-    ['ABOUT',   aboutHandler],
-    ['SCOPE',    passthrough],
-    ['APPLIES',  passthrough],
-    ['TAGS',     tagsHandler],
+    ...unitMetadataEntries,
     // Templates compose other templates: `IMPORT <tpl> FROM @lib.templates`
     // brings the shapes referenced by `<tpl>` / `LIST <tpl>` slots into scope.
     ['IMPORT',   accept],
-    ['TEMPLATE', headerHandler('TEMPLATE', (t, state) => {
+    ['TEMPLATE', headerHandler('TEMPLATE', (token, state) => {
       // Tolerate a trailing colon (`TEMPLATE name:` block-opener form).
-      const m = t.rest.match(/^([^\s:]+)/);
-      if (m) { state.templateName = m[1]; state.templateNameLine = t.line; }
+      const match = token.rest.match(/^([^\s:]+)/);
+      if (match) { state.templateName = match[1]; state.templateNameLine = token.line; }
     })],
     ...agentOnlyEntries,
     ...roleIdentityEntries,
     ...flowOnlyEntries,
   ]),
-  unexpected: t => `unexpected top-level line in a template (expected TEMPLATE header or metadata): "${quoteRaw(t)}"`,
+  unexpected: token => `unexpected top-level line in a template (expected TEMPLATE header or metadata): "${quoteRaw(token)}"`,
   finalize: (state, errors, file) => {
     checkHeaderCount('TEMPLATE', 'template')(state, errors, file);
     const name = state.templateName as string | undefined;
@@ -657,7 +607,7 @@ const TEMPLATE_SPEC: LintSpec = {
 };
 
 // A flat agent file is a `.ap` file holding an `EXPORT AGENT <name> AS <role>:`
-// block. Its surface contract — required AS + MANDATE, forbidden EXPERTISE/TAGS,
+// block. Its surface contract — required AS + MANDATE, forbidden EXPERTISE/APPLIES,
 // allowed force-level lines (every family but DISTILL) and WHEN — lives entirely in `BLOCK_CONTRACTS.AGENT` and
 // is validated by `lintAgentBlocks` (below). There is no separate file-top
 // `agent.ap` spec: the block IS the unit.
@@ -679,7 +629,7 @@ const TEMPLATE_SPEC: LintSpec = {
  * validated separately. Enforces:
  *   - `AS <role>` present on the header (the role binding);
  *   - exactly one child MANDATE (contract: `requiresAll` ≥1 + `unique` ≤1);
- *   - HARD error on any ROLE/EXPERTISE/TAGS child — define them in the role;
+ *   - HARD error on any ROLE/EXPERTISE/APPLIES child — define them in the role;
  *   - any child keyword outside the contract's `allows` is rejected.
  *
  * This is the single agent contract: a flat agent file IS its `EXPORT AGENT`
@@ -688,21 +638,20 @@ const TEMPLATE_SPEC: LintSpec = {
  */
 export function lintAgentBlocks(file: string, body: string): LintError[] {
   const errors: LintError[] = [];
-  const contract = BLOCK_CONTRACTS.AGENT;
-  // Role-owned children that get the "declare it in the role" hint — read from
-  // the contract so `allows` and this set can never silently diverge.
-  const forbidden = new Set<string>(contract.identityKeywords ?? []);
 
   for (const block of parseBlocks(body).blocks) {
-    if (block.key !== 'AGENT') continue;
+    if (!AGENT_KEYS.has(block.key)) continue;
+    // A SKILL is an agent that also carries an APPLIES line: its own contract.
+    const contract = BLOCK_CONTRACTS[block.key] ?? BLOCK_CONTRACTS.AGENT;
+    // Role-owned children that get the "declare it in the role" hint — read from
+    // the contract so `allows` and this set can never silently diverge.
+    const forbidden = new Set<string>(contract.identityKeywords ?? []);
 
-    // Header signature: `AS <role>` is required.
-    if (!parseAgentSignature(block.rest).role) {
-      errors.push({
-        file, line: block.startLine,
-        message: 'AGENT block requires an `AS <role>` binding on its header line',
-      });
-    }
+    // Header signature: `AS <role>, …` is optional — an agent may bind no role, one, or several,
+    // written like every list of the language.
+    const asText = agentAsText(block.rest);
+    const spaced = asText ? spacedListError('AS', asText) : null;
+    if (spaced) errors.push({ file, line: block.startLine, message: spaced });
 
     const childCounts = new Map<string, number>();
     for (const child of block.children) {
@@ -721,29 +670,14 @@ export function lintAgentBlocks(file: string, body: string): LintError[] {
       // signature, never a body line. Everything else defers to the contract
       // (which expands force-level declensions to their family base internally).
       if (child.keyword === 'AS' || !isAllowedChild(contract, child.keyword as Keyword)) {
-        errors.push({ file, line: child.line, message: notAllowed(child.keyword as Keyword, 'AGENT', contract) });
+        errors.push({ file, line: child.line, message: notAllowed(child.keyword as Keyword, block.key, contract) });
       }
     }
 
     // Cardinality is read from the contract — the single source of truth. `AS` is
     // the header signature (handled above), so it is excluded from the child-body
     // cardinality pass even though the contract lists it.
-    for (const required of contract.requiresAll ?? []) {
-      if (required === 'AS') continue;
-      if ((childCounts.get(required) ?? 0) === 0) {
-        errors.push({ file, line: block.startLine, message: `AGENT block requires a ${required}` });
-      }
-    }
-    for (const u of contract.unique ?? []) {
-      if (u === 'AS') continue;
-      const count = childCounts.get(u) ?? 0;
-      if (count > 1) {
-        errors.push({
-          file, line: block.startLine,
-          message: `AGENT block has ${count} occurrences of ${u} (expected at most 1)`,
-        });
-      }
-    }
+    errors.push(...cardinalityErrors(file, block.startLine, block.key, contract, childCounts, ['AS']));
   }
 
   return errors;
@@ -792,25 +726,34 @@ function familyBaseOf(keyword: string): string | null {
 }
 
 /**
- * The "not allowed" error for `keyword` under `parent`: the reason the
- * contract's `excluded` gives for its family, when it gives one, and what the
- * block admits instead.
+ * The "not allowed" error under `parent` — the one wording of a contract's
+ * errors: `what` is wrong (by default `keyword`), then the reason the contract
+ * gives for `keyword` — its family's `excluded` one — and what the block
+ * admits instead.
  */
-function notAllowed(keyword: Keyword, parent: string, contract: BlockContract): string {
+function notAllowed(keyword: Keyword, parent: string, contract: BlockContract, what: string = keyword): string {
   const why = contract.excluded?.[(familyBaseOf(keyword) ?? keyword) as Keyword];
   const expected = [...contract.allows, ...(contract.branches?.keywords ?? [])].join(', ');
-  return `${keyword} is not allowed inside ${parent}${why ? ` — ${why}` : ''} (expected one of: ${expected})`;
+  return `${what} is not allowed inside ${parent}${why ? ` — ${why}` : ''} (expected one of: ${expected})`;
 }
+
+/** The contract of an `EACH <item> IN {{<list>}} MAX <n>:` block — keyed apart from a DIMENSION's EACH line. */
+const EACH_BLOCK = 'EACH IN';
 
 /** Whether `keyword` opens a branch (IF/ELSE, UNTIL) of a block under `contract`. */
 function isBranch(contract: BlockContract, keyword: Keyword): boolean {
   return contract.branches?.keywords.includes(keyword) ?? false;
 }
 
+/** The contracts checked line by line — a DIMENSION, a DOMAIN, a TEAM and the MAIN are checked on their parsed block (coveringBlockErrors, teamBlockErrors, mainBlockErrors). */
+const { DIMENSION: _parsed, DOMAIN: _domain, TEAM: _team, [MAIN_KEY]: _main, [PLUGIN_KEY]: _plugin, [OPERATION_KEY]: _operation, ...TOKEN_CONTRACTS } = BLOCK_CONTRACTS;
+/** The blocks checked on their parsed block: their contract names every line they do not hold, so no other check repeats it. */
+const PARSED_CONTRACTS = new Set(Object.keys(BLOCK_CONTRACTS).filter(key => !(key in TOKEN_CONTRACTS)));
+
 export function validateBlockContracts(
   tokens: ReturnType<typeof lex>,
   file: string,
-  contracts: Record<string, BlockContract> = BLOCK_CONTRACTS,
+  contracts: Record<string, BlockContract> = TOKEN_CONTRACTS,
 ): LintError[] {
   const errors: LintError[] = [];
   const stack: OpenBlock[] = [];
@@ -821,36 +764,45 @@ export function validateBlockContracts(
     }
   };
 
-  for (const [index, t] of tokens.entries()) {
-    if (t.kind !== 'keyword') continue;
-    popClosedBlocks(t.indent);
+  for (const [index, token] of tokens.entries()) {
+    // A block opener the contracts do not name (`EXPORT DIMENSION d:`, `SLOTS:`) still ends the blocks it is no deeper than.
+    if (token.kind === 'blockOpener') popClosedBlocks(token.indent);
+    if (token.kind !== 'keyword') continue;
+    popClosedBlocks(token.indent);
 
     const parent = stack[stack.length - 1];
+    // A keyword the language no longer has is the vocabulary check's to name, once.
+    if (REMOVED_KEYWORDS[token.keyword as string]) continue;
     if (parent) {
-      const c = parent.contract;
-      const allowed = isAllowedChild(c, t.keyword);
+      const contract = parent.contract;
+      const allowed = isAllowedChild(contract, token.keyword);
       if (!allowed) {
-        errors.push({ file, line: t.line, message: notAllowed(t.keyword, parent.keyword, c) });
+        errors.push({ file, line: token.line, message: notAllowed(token.keyword, parent.keyword, contract) });
       }
       // A branch is transparent: the lines it admits are its host block's lines too.
-      for (const b of parent.host && allowed ? [parent, parent.host] : [parent]) {
-        b.children.set(t.keyword, (b.children.get(t.keyword) ?? 0) + 1);
+      for (const entry of parent.host && allowed ? [parent, parent.host] : [parent]) {
+        entry.children.set(token.keyword, (entry.children.get(token.keyword) ?? 0) + 1);
       }
     }
 
-    if (parent && isBranch(parent.contract, t.keyword)) {
+    if (parent && isBranch(parent.contract, token.keyword)) {
       // The branch is an IF/ELSE/UNTIL like anywhere else: same trigger and body
       // checks. It holds its block's branch lines — and, when the block's
       // branches nest, further branches, all hosted by that same block.
-      errors.push(...ifElseErrors(t, tokens, index, file));
+      errors.push(...ifElseErrors(token, tokens, index, file));
       const branches = parent.contract.branches!;
       stack.push({
-        keyword: t.keyword, line: t.line, indent: t.indent, children: new Map(),
+        keyword: token.keyword, line: token.line, indent: token.indent, children: new Map(),
         contract: { allows: branches.allows, excluded: parent.contract.excluded, branches: branches.nests ? branches : undefined },
         host: parent.host ?? parent,
       });
-    } else if (contracts[t.keyword]) {
-      stack.push({ keyword: t.keyword, line: t.line, indent: t.indent, children: new Map(), contract: contracts[t.keyword] });
+    } else if (token.keyword === 'EACH' && contracts[EACH_BLOCK] && parseEachHead(token.rest)) {
+      // `EACH <item> IN {{<list>}} MAX <n>:` holds its delegations; a malformed head is the vocabulary check's to name.
+      const head = parseEachHead(token.rest)!;
+      if ('error' in head) errors.push({ file, line: token.line, message: head.error });
+      stack.push({ keyword: 'EACH', line: token.line, indent: token.indent, children: new Map(), contract: contracts[EACH_BLOCK] });
+    } else if (contracts[token.keyword]) {
+      stack.push({ keyword: token.keyword, line: token.line, indent: token.indent, children: new Map(), contract: contracts[token.keyword] });
     }
   }
 
@@ -861,39 +813,33 @@ export function validateBlockContracts(
 }
 
 function finalizeBlock(block: OpenBlock, errors: LintError[], file: string): void {
-  const c = block.contract;
+  errors.push(...cardinalityErrors(file, block.line, block.keyword, block.contract, block.children));
+}
 
-  for (const required of c.requiresAll ?? []) {
-    if (!block.children.has(required)) {
-      errors.push({
-        file,
-        line: block.line,
-        message: `${block.keyword} block requires at least one ${required}`,
-      });
-    }
+/**
+ * A block's counts held to its contract — every keyword it requires there, one
+ * of those it requires any of, a unique one at most once. The one count check
+ * and its one wording, whichever walk counted: the token contracts, the parsed
+ * block-shaped kinds, an agent's body. `skip`: keywords the contract lists that
+ * the caller checks elsewhere (an AGENT's `AS`, its header signature).
+ */
+function cardinalityErrors(
+  file: string, line: number, key: string, contract: BlockContract,
+  counts: ReadonlyMap<string, number>, skip: readonly string[] = [],
+): LintError[] {
+  const errors: LintError[] = [];
+  const count = (keyword: string): number => counts.get(keyword) ?? 0;
+  for (const required of contract.requiresAll ?? []) {
+    if (!skip.includes(required) && count(required) === 0) errors.push({ file, line, message: `${key} block requires at least one ${required}` });
   }
-
-  if (c.requiresAnyOf && c.requiresAnyOf.length > 0) {
-    const hasAny = c.requiresAnyOf.some(k => block.children.has(k));
-    if (!hasAny) {
-      errors.push({
-        file,
-        line: block.line,
-        message: `${block.keyword} block requires at least one of: ${c.requiresAnyOf.join(', ')}`,
-      });
-    }
+  const anyOf = contract.requiresAnyOf ?? [];
+  if (anyOf.length > 0 && !anyOf.some(keyword => count(keyword) > 0)) {
+    errors.push({ file, line, message: `${key} block requires at least one of: ${anyOf.join(', ')}` });
   }
-
-  for (const u of c.unique ?? []) {
-    const count = block.children.get(u) ?? 0;
-    if (count > 1) {
-      errors.push({
-        file,
-        line: block.line,
-        message: `${block.keyword} block has ${count} occurrences of ${u} (expected at most 1)`,
-      });
-    }
+  for (const unique of contract.unique ?? []) {
+    if (!skip.includes(unique) && count(unique) > 1) errors.push({ file, line, message: `${key} block has ${count(unique)} occurrences of ${unique} (expected at most 1)` });
   }
+  return errors;
 }
 
 // ---------------------------------------------------------------------------
@@ -905,13 +851,9 @@ function finalizeBlock(block: OpenBlock, errors: LintError[], file: string): voi
  * `validateBlockContracts`; this function handles the file-level invariants
  * (H1 heading, ABOUT, exactly one FLOW block).
  */
-export function lintFlow(file: string, body: string, options: LintOptions = {}): LintError[] {
+export function lintFlow(file: string, body: string): LintError[] {
   const errors: LintError[] = [];
   const tokens = desugar(lex(body));
-
-  // Line length
-  const maxLen = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
-  errors.push(...lengthErrors(file, tokens, maxLen));
 
   // ABOUT required
   if (!/^ABOUT\s+\S/m.test(body)) {
@@ -919,7 +861,7 @@ export function lintFlow(file: string, body: string, options: LintOptions = {}):
   }
 
   // Exactly one FLOW block; name must match filename slug
-  const flowTokens = tokens.filter(t => t.kind === 'keyword' && t.keyword === 'FLOW');
+  const flowTokens = tokens.filter(token => token.kind === 'keyword' && token.keyword === 'FLOW');
   if (flowTokens.length === 0) {
     errors.push({ file, line: 1, message: 'flow has no FLOW block' });
   } else if (flowTokens.length > 1) {
@@ -963,44 +905,179 @@ function checkBlockContract(file: string, block: Block, key: string): LintError[
   const errors: LintError[] = [];
   const counts = new Map<string, number>();
 
-  for (const child of block.children) {
-    if (child.type !== 'line') continue;
-    counts.set(child.keyword, (counts.get(child.keyword) ?? 0) + 1);
-    if (!(contract.allows as readonly string[]).includes(child.keyword)) {
-      errors.push({
-        file,
-        line: child.line,
-        message: `${child.keyword} is not allowed inside ${key} (expected one of: ${contract.allows.join(', ')})`,
-      });
+  // Its lines at any depth: a nested block is one of its regions (the author's
+  // text, as written), or a line that opens a block — held to the contract like
+  // any line, and so are the keyword lines beneath it. A line of prose is the
+  // body's only beneath a line it belongs to; one opening with a keyword-like
+  // word (`FOR` alone, `STPE`) is the vocabulary check's.
+  const visit = (children: Node[], top: boolean): void => {
+    for (const child of children) {
+      if (child.type === 'block' && contract.regions?.includes(child.key)) continue;
+      // A decorator's block is transparent: what it holds is this block's own (src/decorators.ts).
+      if (child.type === 'block' && child.decorator) { visit(child.children, top); continue; }
+      const keyword = child.type === 'block' ? child.key : child.keyword;
+      const line = child.type === 'block' ? child.startLine : child.line;
+      if (child.type === 'line' && keyword === OPAQUE_LINE) {
+        // A starred trigger (`WHEN*`) is no keyword either: the vocabulary check names it.
+        if (top && !KEYWORD_LIKE_RE.test(child.raw) && !starredTrigger(child.raw)) {
+          errors.push({ file, line, message: notAllowed(keyword, key, contract, `a line of prose (\`${child.raw.trim()}\`)`) });
+        }
+        continue;
+      }
+      // A force-level line counts under its family base (`NEVER` → ALWAYS), as the contract lists it.
+      const counted = familyBaseOf(keyword) ?? keyword;
+      if (top) counts.set(counted, (counts.get(counted) ?? 0) + 1);
+      if (!isAllowedChild(contract, keyword as Keyword)) {
+        errors.push({ file, line, message: notAllowed(keyword as Keyword, key, contract) });
+      } else if (child.type === 'block') visit(child.children, false);
     }
-  }
-  for (const required of contract.requiresAll ?? []) {
-    if (!counts.has(required)) {
-      errors.push({ file, line: block.startLine, message: `${key} block requires at least one ${required}` });
-    }
-  }
-  for (const u of contract.unique ?? []) {
-    const count = counts.get(u) ?? 0;
-    if (count > 1) {
-      errors.push({ file, line: block.startLine, message: `${key} block has ${count} occurrences of ${u} (expected at most 1)` });
-    }
-  }
+  };
+  visit(block.children, true);
+  errors.push(...cardinalityErrors(file, block.startLine, key, contract, counts));
+  return errors;
+}
+
+/** The keyword parseBlocks gives a line no keyword opens — prose, kept as written. */
+const OPAQUE_LINE = '__opaque__';
+
+/** A glob that leaves the project root: absolute, from a home folder, or through `..`. */
+function leavesRoot(glob: string): boolean {
+  return /^([\\/~]|[A-Za-z]:[\\/])/.test(glob) || glob.split(/[\\/]/).includes('..');
+}
+
+/**
+ * Every DIMENSION a file declares — at its top, or in an AGENT's body: its
+ * contract, and its FOR globs, read from the project root. The one check of the
+ * block wherever it is written — the lint of a library file, of an agent's
+ * file, and the compiler's.
+ */
+export function dimensionBlockErrors(file: string, blocks: readonly Block[]): LintError[] {
+  return coveringBlockErrors(file, blocks, 'DIMENSION', [GLOBS_LINE]);
+}
+
+/**
+ * Every DOMAIN a file declares — at its top, or in an AGENT's body: its
+ * contract, and its WRITES and READS lines (src/domains.ts) — files by IN
+ * globs read from the project root; a formula, an error until a judge decides one.
+ */
+export function domainBlockErrors(file: string, blocks: readonly Block[]): LintError[] {
+  return coveringBlockErrors(file, blocks, 'DOMAIN', DOMAIN_LINES, line => {
+    const token = lex(line.raw)[0];
+    const parts = parseDomainLine(line.rest);
+    const issue = domainLineIssue(line.keyword as DomainLine, token?.kind === 'keyword' ? token.level ?? 0 : 0, parts);
+    const spaced = spacedListError(`${line.keyword} IN`, line.rest.replace(/^.*?\bIN\s+/, ''));
+    return { globs: parts.globs, issues: [issue, parts.globs.length ? spaced : null].filter((message): message is string => message !== null) };
+  });
+}
+
+/**
+ * The blocks that cover files (DIMENSION by FOR, DOMAIN by WRITES and READS):
+ * their contract, what is wrong with each of those lines, and globs that stay
+ * in the project.
+ */
+function coveringBlockErrors(file: string, blocks: readonly Block[], key: string, lines: readonly string[],
+  read: (c: Line) => { globs: string[]; issues: string[] } = line => ({ globs: splitList(line.rest), issues: [] })): LintError[] {
+  const found = blocks.flatMap(block => (block.key === key ? [block] : agentNestedBlocks([block], key).map(nested => nested.block)));
+  return found.flatMap(block => [
+    ...checkBlockContract(file, block, key),
+    ...block.children.flatMap((child): LintError[] => {
+      if (child.type !== 'line' || !lines.includes(child.keyword)) return [];
+      const { globs, issues } = read(child);
+      return [
+        ...issues.map(message => ({ file, line: child.line, message })),
+        ...globs.filter(leavesRoot).map(glob => ({ file, line: child.line, message: `${child.keyword} \`${glob}\`: a glob is read from the project root — no absolute path, no \`..\`` })),
+      ];
+    }),
+  ]);
+}
+
+/**
+ * Every block a plugin declares in a file — at its top, or in an AGENT's body:
+ * its contract (the lines its template has, each as often as its slot says),
+ * then its lines as a record of that template.
+ */
+export function pluginBlockErrors(file: string, blocks: readonly Block[]): LintError[] {
+  return plugins().flatMap(spec => {
+    const found = blocks.flatMap(block => (block.key === spec.key ? [block] : agentNestedBlocks([block], spec.key).map(nested => nested.block)));
+    return found.flatMap(block => {
+      const contract = checkBlockContract(file, block, spec.key);
+      const lines = block.children.flatMap(child => (child.type === 'line' && child.keyword ? [{ key: String(child.keyword), rest: child.rest }] : []));
+      const issues = contract.length > 0 ? null : lineIssues(spec, recordOfLines(spec, lines));
+      return issues ? [...contract, { file, line: block.startLine, message: `${spec.key} ${block.name}: ${issues}` }] : contract;
+    });
+  });
+}
+
+/**
+ * Every `EXPORT TEAM` block of a file against its contract: ABOUT and at least
+ * one MEMBER, nothing a team does not hold. Its WHEN and FLOW blocks are its
+ * regions — the token pass checks the flows, and a WHEN is a WHEN. One team per
+ * file, exported, at the top: a second one, or one indented, is an error here.
+ */
+export function teamBlockErrors(file: string, blocks: readonly Block[]): LintError[] {
+  const teams = blocks.filter(block => block.key === TEAM_KEY);
+  const errors = teams.flatMap(team => [
+    ...(team.exported ? [] : [{ file, line: team.startLine, message: `TEAM ${team.name ?? ''}: a team is exported — write \`EXPORT TEAM ${team.name ?? '<name>'}:\`` }]),
+    ...checkBlockContract(file, team, TEAM_KEY),
+    ...memberErrors(file, team),
+  ]);
+  if (teams.length > 1) errors.push({ file, line: teams[1].startLine, message: `a file declares one team — found ${teams.length} TEAM blocks` });
   return errors;
 }
 
 /**
- * Shared skeleton for the single-block kinds (STORE): exactly one block
- * of the kind, its name matching the filename slug, and its declared contract.
+ * A team's file as a compilation checks it: its TEAM block, and its flows line
+ * by line — a STEP holds what a STEP holds wherever its flow is written.
+ */
+export function teamFileErrors(file: string, source: string): LintError[] {
+  return [...teamBlockErrors(file, parseBlocks(source).blocks), ...validateBlockContracts(desugar(lex(source)), file)];
+}
+
+/**
+ * The MAIN block of the main's file: no name — the file's is the executable's —
+ * no EXPORT — nothing imports it — its contract, a VERSION that is a semver, and
+ * at least one TEAMS or MEMBER line. What its lines name is the orchestration's
+ * to check, against the project's teams and agents (mainRosterIssues).
+ */
+export function mainBlockErrors(file: string, block: Block): LintError[] {
+  const errors: LintError[] = [];
+  const at = (line: number, message: string) => errors.push({ file, line, message });
+  // `EXPORT MAIN:` parses as an EXPORT block named MAIN.
+  if (block.exported || block.key === EXPORT_MODIFIER) return [{ file, line: block.startLine, message: 'MAIN is exported by no one — nothing imports it: write `MAIN:`' }];
+  if (block.name) at(block.startLine, `MAIN takes no name — its name is its file's, \`${unitNameFromPath(file)}\`: write \`MAIN:\`, and name the file after the executable`);
+  errors.push(...checkBlockContract(file, block, MAIN_KEY));
+  for (const child of block.children) {
+    if (child.type === 'line' && child.keyword === 'VERSION' && !SEMVER_RE.test(child.rest.trim())) {
+      at(child.line, `VERSION is a semver — \`0.1.0\`, \`1.2.3-beta.1\` — found \`${child.rest.trim()}\``);
+    }
+  }
+  if (!block.children.some(child => child.type === 'line' && (child.keyword === 'TEAMS' || child.keyword === 'MEMBER'))) {
+    at(block.startLine, 'MAIN holds the teams and agents of the project: write at least one TEAMS or MEMBER line');
+  }
+  return errors;
+}
+
+/** A semver: major.minor.patch, an optional pre-release and build. */
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** A team names its members: at least one MEMBER line. */
+function memberErrors(file: string, team: Block): LintError[] {
+  return team.children.some(child => child.type === 'line' && child.keyword === 'MEMBER') ? [] : [{ file, line: team.startLine, message: 'TEAM block requires at least one MEMBER' }];
+}
+
+/**
+ * Shared skeleton for the single-block kinds (STORE, DIMENSION): exactly one block
+ * of the kind, its name matching the filename slug, and its declared contract —
+ * or the kind's own check of the block, when it has one.
  */
 function lintSingleBlockKind(
-  file: string, body: string, key: string, options: LintOptions = {},
+  file: string, body: string, key: string,
+  check: (block: Block) => LintError[] = block => checkBlockContract(file, block, key),
 ): LintError[] {
   const errors: LintError[] = [];
   const kind = key.toLowerCase();
 
-  errors.push(...lengthErrors(file, desugar(lex(body)), options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH));
-
-  const blocks = parseBlocks(body).blocks.filter(b => b.key === key);
+  const blocks = parseBlocks(body).blocks.filter(parsed => parsed.key === key);
   if (blocks.length === 0) {
     errors.push({ file, line: 1, message: `${kind} has no ${key} block` });
     return errors;
@@ -1020,7 +1097,7 @@ function lintSingleBlockKind(
     });
   }
 
-  errors.push(...checkBlockContract(file, block, key));
+  errors.push(...check(block));
   return errors;
 }
 
@@ -1029,19 +1106,31 @@ function lintSingleBlockKind(
  * its lifetime, KEY the field that identifies a record. The record shape lives
  * in a SLOTS region and is validated by the template shape compiler, not here.
  */
-export function lintStore(file: string, body: string, options: LintOptions = {}): LintError[] {
-  return lintSingleBlockKind(file, body, 'STORE', options);
+export function lintStore(file: string, body: string): LintError[] {
+  return lintSingleBlockKind(file, body, 'STORE');
+}
+
+/**
+ * A dimension declares an answer about the code the apx keeps: ABOUT, FOR,
+ * EACH and STORE once each, its rules beside them — all from its block contract.
+ */
+export function lintDimension(file: string, body: string): LintError[] {
+  return lintSingleBlockKind(file, body, 'DIMENSION', block => dimensionBlockErrors(file, [block]));
+}
+
+/** A domain declares a region of the code: ABOUT and FOR once each, its globs from the project root. */
+export function lintDomain(file: string, body: string): LintError[] {
+  return lintSingleBlockKind(file, body, 'DOMAIN', block => domainBlockErrors(file, [block]));
 }
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-export const lintPolicy     = (file: string, body: string, options: LintOptions = {}) => runLint(POLICY_SPEC,     file, body, options);
-export const lintPlaybook   = (file: string, body: string, options: LintOptions = {}) => runLint(PLAYBOOK_SPEC,   file, body, options);
-export const lintProcedure  = (file: string, body: string, options: LintOptions = {}) => runLint(PROCEDURE_SPEC,  file, body, options);
-export const lintRole       = (file: string, body: string, options: LintOptions = {}) => runLint(ROLE_SPEC,       file, body, options);
-export const lintTemplate   = (file: string, body: string, options: LintOptions = {}) => runLint(TEMPLATE_SPEC,   file, body, options);
+export const lintPolicy     = (file: string, body: string) => runLint(POLICY_SPEC,     file, body);
+export const lintProcedure  = (file: string, body: string) => runLint(PROCEDURE_SPEC,  file, body);
+export const lintRole       = (file: string, body: string) => runLint(ROLE_SPEC,       file, body);
+export const lintTemplate   = (file: string, body: string) => runLint(TEMPLATE_SPEC,   file, body);
 
 /**
  * The old folder-per-agent layout: `<team>/definitions/<name>/agent.ap`. The
@@ -1052,44 +1141,114 @@ export const lintTemplate   = (file: string, body: string, options: LintOptions 
 const LEGACY_AGENT_DIR_RE = /(^|[/\\])definitions[/\\][^/\\]+[/\\]agent\.ap$/;
 
 /**
- * Structural files that are never single-kind units: a team's routing
- * (`flows.ap`) and roster (`team.ap`), a folder-per-agent body (`agent.ap`), an
- * import list (`imports.ap`), and a scope index (`index.ap`). Validated by
- * `lintAgentBlocks` like the original suffix dispatch did for any non-kind name.
+ * Structural files that are never single-kind units: a team's shared context
+ * (`team.ap`) and an import list (`imports.ap`). Validated by `lintAgentBlocks`
+ * like the original suffix dispatch did for any non-kind name.
  */
-const ORCHESTRATION_BASENAMES = new Set(['flows.ap', 'team.ap', 'imports.ap', 'index.ap']);
-
-/**
- * Runtime/scaffold files that carry their own non-kind suffix and are NEVER
- * single-kind units: `.phase.ap` (agent phase steps). Like the original suffix dispatch, they are validated by
- * `lintAgentBlocks`, not by a kind linter — important because they live under
- * the build-output `templates/` root that the dir switch would misread.
- */
-const NON_KIND_SUFFIXES = ['.phase.ap'];
+const ORCHESTRATION_BASENAMES = new Set(['team.ap', 'imports.ap']);
 
 /**
  * An agent / orchestration / runtime file — validated by `lintAgentBlocks`,
  * never by a single-kind linter. Recognised by content or its non-kind suffix,
  * not by directory: a file-top `AS <role>` binding or an `AGENT` block marks an
- * agent; `flows.ap`/`team.ap` mark a team's orchestration; `.phase.ap`
- * are scaffold files. These must escape the dir-folder switch because a
+ * agent; a TEAM block or `team.ap` marks a team's orchestration. These must escape the dir-folder switch because a
  * built-in scaffold lives at `templates/agents/<name>/agent.ap`, whose ancestor build-output `templates/`
  * directory would otherwise be read as a kind-folder.
  */
 function isAgentOrOrchestration(file: string, body: string): boolean {
   const base = file.split(/[/\\]/).pop() ?? '';
   if (ORCHESTRATION_BASENAMES.has(base)) return true;
-  if (NON_KIND_SUFFIXES.some(s => base.endsWith(s))) return true;
   if (/^AS\s+\S/m.test(body)) return true;
-  return parseBlocks(body).blocks.some(b => b.key.toUpperCase() === 'AGENT');
+  return parseBlocks(body).blocks.some(block => AGENT_KEYS.has(block.key.toUpperCase()) || block.key.toUpperCase() === TEAM_KEY);
 }
 
 // ---------------------------------------------------------------------------
 // Vocabulary — every line of every file speaks the language
 // ---------------------------------------------------------------------------
 
-/** Template regions whose lines are the author's literal text, never keywords. */
-const VERBATIM_REGIONS = new Set(['SLOTS', 'BODY', 'EXAMPLE']);
+/** A line only some blocks hold: those blocks, what it is of them, and — found in one of `hints`' blocks — what to write instead. */
+interface LineOwner {
+  owners: readonly string[];
+  what: string;
+  hints?: Readonly<Record<string, string>>;
+}
+
+/** An agent once named its domains with WRITES and READS: work is put within a domain by a decorator now. */
+const WITHIN_HINT = 'an agent works within a domain by its decorator — write `@WITHIN <domain>` above its AGENT';
+
+/** The lines only some blocks hold, and what each is of them: a COMPUTE's sections, a DIMENSION's FOR and EACH, a DOMAIN's WRITES and READS. */
+const LINE_OWNERS = new Map<string, LineOwner>([
+  ...COMPUTE_SECTIONS.map((section): [string, LineOwner] => [section, { owners: ['COMPUTE'], what: 'a section' }]),
+  [GLOBS_LINE, { owners: ['DIMENSION'], what: 'a line' }],
+  ...DOMAIN_LINES.map((line): [string, LineOwner] => [line, { owners: ['DOMAIN'], what: 'a line', hints: { AGENT: WITHIN_HINT } }]),
+  ['EACH', { owners: ['DIMENSION'], what: 'a line' }],
+  ['MEMBER', { owners: [TEAM_KEY, MAIN_KEY], what: 'a line' }],
+  ['TEAMS', { owners: [MAIN_KEY], what: 'a line' }],
+  ['VERSION', { owners: [MAIN_KEY], what: 'a line' }],
+]);
+
+/** A plugin's manifest against its contracts: the PLUGIN block, and each OPERATION block in it. */
+export function pluginManifestErrors(file: string, blocks: readonly Block[]): LintError[] {
+  return blocks.filter(block => block.key === PLUGIN_KEY).flatMap(plugin => [
+    ...checkBlockContract(file, plugin, PLUGIN_KEY),
+    ...plugin.children.flatMap(child => (child.type === 'block' && child.key === OPERATION_KEY ? checkBlockContract(file, child, OPERATION_KEY) : [])),
+  ]);
+}
+
+/** Make a plugin's line one of its block's (src/plugins.ts): `ITEM` stands only in a CHECKLIST. */
+export function registerLineOwner(key: string, owner: string): void {
+  LINE_OWNERS.set(key, { owners: [owner], what: 'a line' });
+}
+
+/** What a keyword written alone on its line lacks — by keyword, else its text. */
+const BARE_NEEDS: Record<string, string> = {
+  FOR: 'at least one glob',
+  EACH: 'what to translate in a file — a text, or a template\'s name',
+  STORE: 'the store whose fields its records have',
+  AS: 'the template it names',
+} satisfies Record<DimensionLine | 'AS', string>;
+
+/**
+ * Where a line stands that cannot stand anywhere: a line one block holds
+ * (LINE_OWNERS) directly in that block; a DIMENSION at the file top or directly
+ * in an agent's body — a dimension is an agent's, reached through its apx.
+ */
+function placementError(key: string, parent: string | undefined, opens: boolean): string | null {
+  // A block of its own (`DOMAIN api:`) is no line of another: a COMPUTE section (`ENSURE:`) still is.
+  const owned = opens && blockTypeOf(key) ? undefined : LINE_OWNERS.get(key);
+  if (owned && !owned.owners.includes(parent ?? '') && !PARSED_CONTRACTS.has(parent ?? '')) {
+    const hint = owned.hints?.[parent ?? ''];
+    return `${key} is ${owned.what} of a ${owned.owners.join(' or a ')} block — found inside ${parent || 'the file top'}${hint ? `: ${hint}` : ''}`;
+  }
+  if (opens && (key === 'DIMENSION' || key === 'DOMAIN' || pluginOfKey(key)) && parent && !AGENT_KEYS.has(parent)) return `a ${key} is declared at the file top or directly in an agent's body — found inside ${parent}`;
+  return null;
+}
+
+/**
+ * What is wrong with a trigger head's mark: `!WHEN` means nothing; `WHEN!!`
+ * has no moment the agent could see — a sealed trigger is written as a prose
+ * WHEN with IF!! beneath; `WHEN*` names an executor, and a trigger is no
+ * condition one carries out. Null for a mark the trigger takes (none; `!` —
+ * `WHEN!` desugared before this check).
+ */
+function triggerLevelError(key: string, level: number, stars = 0): string | null {
+  if (!isTriggerKind(key)) return null;
+  if (stars > 0) return `\`${key}${'*'.repeat(stars)}\` is not allowed — a trigger takes no star: write ${key}, or ${key}! (a judge decides the condition)`;
+  if (level >= 0 && level <= 1) return null;
+  return level < 0
+    ? `\`!${key}\` is not allowed — write ${key}, or ${key}! (a judge decides the condition)`
+    : `\`${key}!!\` is not allowed — a sealed trigger has no moment the agent could see: write \`${key} <moment>:\` with \`IF!! <condition>:\` beneath`;
+}
+
+/**
+ * A line opening with a trigger written with stars (`WHEN*`, `WHEN!**`): the
+ * lexer reads it as no keyword (splitControl), so it would pass for prose.
+ */
+function starredTrigger(raw: string): { key: string; level: number; stars: number } | null {
+  const mark = splitExecutorMark(raw.trim().split(/[\s:]/)[0] ?? '');
+  const split = mark.executor ? splitBangs(mark.word) : null;
+  return split && isTriggerKind(split.base) ? { key: split.base, level: split.level, stars: mark.executor } : null;
+}
 
 /** A line that opens with a keyword-like word: `STPE`, `ON-AGENT-PROMPT`, `MEM!!!`. */
 const KEYWORD_LIKE_RE = /^\s*(!*[A-Z][A-Z0-9-]+!*)(?=[\s:]|$)/;
@@ -1099,25 +1258,25 @@ const DISTILL_RE = /^!?DISTILL!{0,2}$/;
 const DISTILL_SUFFIX_RE = /\s!?DISTILL!{0,2}:?$/;
 
 /** Edits between two words — a swap of two neighbours counts as one (STPE → STEP). */
-function editDistance(a: string, b: string): number {
-  const d = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+function editDistance(first: string, second: string): number {
+  const distances = Array.from({ length: first.length + 1 }, (_unusedRow, rowIndex) => Array.from({ length: second.length + 1 }, (_unusedCell, columnIndex) => (rowIndex === 0 ? columnIndex : columnIndex === 0 ? rowIndex : 0)));
+  for (let rowIndex = 1; rowIndex <= first.length; rowIndex++) {
+    for (let columnIndex = 1; columnIndex <= second.length; columnIndex++) {
+      distances[rowIndex][columnIndex] = Math.min(distances[rowIndex - 1][columnIndex] + 1, distances[rowIndex][columnIndex - 1] + 1, distances[rowIndex - 1][columnIndex - 1] + (first[rowIndex - 1] === second[columnIndex - 1] ? 0 : 1));
+      if (rowIndex > 1 && columnIndex > 1 && first[rowIndex - 1] === second[columnIndex - 2] && first[rowIndex - 2] === second[columnIndex - 1]) distances[rowIndex][columnIndex] = Math.min(distances[rowIndex][columnIndex], distances[rowIndex - 2][columnIndex - 2] + 1);
     }
   }
-  return d[a.length][b.length];
+  return distances[first.length][second.length];
 }
 
 /** Every word a line may open with: keywords, aliases, hooks, block kinds, template regions. */
 function vocabulary(): string[] {
-  return [...KEYWORDS, ...Object.keys(BLOCK_TYPES), ...VERBATIM_REGIONS];
+  return [...KEYWORDS, ...Object.keys(BLOCK_TYPES), ...TEMPLATE_REGIONS];
 }
 
 /** ` — did you mean \`x\`?` when a word is one or two edits from a known one. */
 function didYouMean(word: string, known: readonly string[]): string {
-  const near = known.filter(w => editDistance(word, w) <= 2).sort((a, b) => editDistance(word, a) - editDistance(word, b));
+  const near = known.filter(candidate => editDistance(word, candidate) <= 2).sort((left, right) => editDistance(word, left) - editDistance(word, right));
   return near.length ? ` — did you mean \`${near[0]}\`?` : '';
 }
 
@@ -1126,23 +1285,25 @@ function unknownKeyword(word: string): string {
 }
 
 /** The slot types a SLOTS line may declare (docs: language.md, Slot type). */
-const SLOT_TYPES = ['TEXT', 'NUMBER', 'ENUM[a b]', '<template>', 'LIST <template>'];
+const SLOT_TYPES = ['TEXT', 'NUMBER', 'ENUM[a, b]', '<template>', 'LIST <template>'];
 
 /** A SLOTS line (`name[?]: TYPE … "description"`) whose TYPE is none of the language's. */
 function slotTypeError(raw: string): string | null {
-  const m = raw.trim().match(/^([a-z][\w-]*)\??\s*:\s*(.+)$/);
-  if (!m) return null;
-  const type = m[2].replace(/\s*".*$/, '').trim();
+  const match = raw.trim().match(SLOT_LINE_RE);
+  if (!match) return null;
+  const type = match[3].replace(/\s*".*$/, '').trim();
+  const values = type.match(/^ENUM\[(.*)\]$/i);
+  if (values) { const spaced = spacedListError('ENUM[', values[1], ']'); if (spaced) return `slot \`${match[1]}\`: ${spaced}`; }
   if (parseTypeSpec(type).kind !== 'any') return null;
   const word = type.split(/[\s[<]/)[0].toUpperCase();
-  return `slot \`${m[1]}\`: unknown type \`${type}\`${didYouMean(word, ['TEXT', 'NUMBER', 'ENUM', 'LIST'])} (types: ${SLOT_TYPES.join(', ')})`;
+  return `slot \`${match[1]}\`: unknown type \`${type}\`${didYouMean(word, ['TEXT', 'NUMBER', 'ENUM', 'LIST'])} (types: ${SLOT_TYPES.join(', ')})`;
 }
 
 /** `MEM!!!` → the forms MEM really has, from its declared levels. */
 function unknownLevel(word: string, base: string): string {
-  const family = forceLevelFamilies().find(f => f.name === base)!;
-  const forms = Object.keys(family.levels).map(Number).sort((a, b) => a - b)
-    .map(l => (l < 0 ? '!'.repeat(-l) + base : base + '!'.repeat(l)));
+  const family = forceLevelFamilies().find(candidate => candidate.name === base)!;
+  const forms = Object.keys(family.levels).map(Number).sort((left, right) => left - right)
+    .map(level => (level < 0 ? '!'.repeat(-level) + base : base + '!'.repeat(level)));
   return `\`${word}\` is not a level of ${base} — use ${forms.join(', ')}`;
 }
 
@@ -1152,58 +1313,222 @@ function unknownLevel(word: string, base: string): string {
  * else, at a legacy file's top level, the kind of the file (by its folder).
  */
 function ownerOf(ancestors: string[], file: string): string {
-  return [...ancestors].reverse().find(k => blockTypeOf(k) !== null || k === 'STEP') ?? kindFromDir(file).toUpperCase();
+  return [...ancestors].reverse().find(key => blockTypeOf(key) !== null || key === 'STEP') ?? kindFromDir(file).toUpperCase();
 }
 
 /** The lines each body admits — a VAR stands in those whose list holds it. */
 const BODY_KEYWORDS: Record<string, readonly Keyword[]> = {
   AGENT: BLOCK_CONTRACTS.AGENT.allows,
+  SKILL: BLOCK_CONTRACTS.SKILL.allows,
   ROLE: ROLE_RULE_KEYWORDS,
   PROCEDURE: PROCEDURE_FLOW_KEYWORDS,
-  PLAYBOOK: [...PLAYBOOK_ACTION_KEYWORDS, ...PLAYBOOK_FLOW_KEYWORDS],
 };
-const VAR_HOMES = new Set(Object.keys(BODY_KEYWORDS).filter(k => BODY_KEYWORDS[k].includes('VAR')));
+const VAR_HOMES = new Set(Object.keys(BODY_KEYWORDS).filter(key => BODY_KEYWORDS[key].includes('VAR')));
 
 /**
  * What is wrong with a `VAR` line of a body: its form, its place, and the block
  * beneath it. `ancestors` are the keys of the lines enclosing it, outermost
- * first; `deeper` says whether indented lines follow it. vars.ap is not a body:
- * its own lint (`parseVarsAp`) checks it.
+ * first; `deeper` says whether indented lines follow it. A module's `EXPORT VAR`
+ * is no body's: parseBlocks checks it.
  */
-function varLineErrors(t: Extract<Token, { kind: 'keyword' }>, ancestors: string[], deeper: boolean, file: string): string[] {
-  const decl = parseVarLine(t.keyword as string, t.rest);
+function varLineErrors(token: Extract<Token, { kind: 'keyword' }>, ancestors: string[], deeper: boolean, file: string): string[] {
+  const decl = parseVarLine(token.keyword as string, token.rest);
   if (!decl) return [];
   if ('error' in decl) return [decl.error];
-  const written = t.raw.trim();
+  const written = token.raw.trim();
   const errors: string[] = [];
   const owner = ownerOf(ancestors, file);
-  if (owner === 'PLAYBOOK') {
-    errors.push(NO_PLAYBOOK_VARIABLES);
-  } else if (ancestors.includes('VAR')) {
+  if (ancestors.includes('VAR')) {
     errors.push('a VAR block holds no VAR — declare it before the block');
   } else if (ancestors.includes('UNTIL')) {
     errors.push('a VAR inside UNTIL would declare its variable again on every pass — declare it before the loop and reassign it with `DO … INTO`');
   } else if (!VAR_HOMES.has(owner)) {
-    errors.push(`VAR goes in the body of one of: ${[...VAR_HOMES].join(', ')}${ancestors.length ? ` — found inside ${owner}` : ` — shared declarations go in ${VARS_FILE}`}`);
+    errors.push(`VAR goes in the body of one of: ${[...VAR_HOMES].join(', ')}${ancestors.length ? ` — found inside ${owner}` : ` — a module exports shared declarations: \`EXPORT SESSION VAR …\``}`);
   }
   if (decl.form === 'constant') {
-    errors.push(`a constant is declared in ${VARS_FILE} — a body declares private variables: \`VAR ${decl.name}\` or \`VAR ${decl.name} AS <template>\``);
+    errors.push(`a module exports a constant (\`EXPORT VAR ${decl.name} = …\`) — a body declares private variables: \`VAR ${decl.name}\` or \`VAR ${decl.name} AS <template>\``);
   } else if (decl.scope === 'session') {
-    errors.push(`a SESSION variable is declared in a team's or the project's ${VARS_FILE}, where every agent that reads it sees it — in a body, assign it with \`VAR ${decl.name}:\` or \`DO … INTO ${decl.name}\``);
+    errors.push(`a module exports a SESSION variable (\`EXPORT SESSION VAR ${decl.name}\`) for every agent that imports it — in a body, assign it with \`VAR ${decl.name}:\` or \`DO … INTO ${decl.name}\``);
   } else if (decl.block && !deeper) {
     errors.push(`\`${written}\` assigns the outcome of a block — indent that block beneath it`);
-  } else if (!decl.block && deeper) {
-    errors.push(`\`${written}\` has indented lines beneath — missing ':' (\`${written}:\` assigns their outcome)`);
   }
   return errors;
 }
 
-/** What is wrong with a line's trailing `INTO <name>`: only an action line takes one, and never in a playbook. */
-function intoError(t: Extract<Token, { kind: 'keyword' }>, owner: string): string | null {
-  const into = splitInto(t.rest);
-  if (!into || isVarKeyword(t.keyword as string)) return null;
-  if (takesInto(t.keyword)) return owner === 'PLAYBOOK' ? NO_PLAYBOOK_VARIABLES : null;
-  return `INTO ends only a DO, ASK, COMPUTE or RUN line — \`${t.raw.trim().split(/\s/)[0]}\` takes none`;
+/** What is wrong with a line's trailing `INTO <name>`: only an action line takes one. */
+function intoError(token: Extract<Token, { kind: 'keyword' }>): string | null {
+  const into = splitInto(token.rest);
+  if (!into || isVarKeyword(token.keyword as string)) return null;
+  if (takesInto(token.keyword)) return null;
+  return `INTO ends only a DO, DELEGATE, FORK, COMPUTE or RUN line — \`${token.raw.trim().split(/\s/)[0]}\` takes none`;
+}
+
+/** What an old `WITH x:` line is told: it is a decorator now. */
+const WITH_REWRITE = 'WITH became a decorator — write `@WITH <names>` right above the block it is for, or `@WITH <names>:` around the lines';
+
+/**
+ * The keywords the language no longer has, each with the rewrite it is told —
+ * still lexed, so the vocabulary check names it once and no block contract
+ * repeats it.
+ */
+/** The rewrite every retired word of the contracts model points to (D16–18, D46). */
+const CONTRACTS_REWRITE = 'a flow marks the zones and hands them out itself — in a STEP, `MARK <criterion> INTO <list> AS <spec>`, then `DELEGATE <list> BY <agent>`';
+const REMOVED_KEYWORDS: Record<string, string> = {
+  STRATEGY: `STRATEGY was removed — a team runs by its own flows: ${CONTRACTS_REWRITE}`,
+  LEAD: `LEAD was removed — whoever runs a flow leads it: ${CONTRACTS_REWRITE}`,
+  CONTRACT: `CONTRACT blocks were removed — a contract is what a MARK makes: ${CONTRACTS_REWRITE}`,
+  WITHIN: 'a WITHIN line was a CONTRACT\'s — a contract may write beyond its zones by its MARK: `MARK … AS <spec> WITHIN <domain>`; work is put within a domain by `@WITHIN <domain>`',
+  PARALLEL: 'PARALLEL was removed — in one STEP, start each piece with `DELEGATE~ <task> INTO <name> BY <agent>`, then `WAIT ALL`; one run per element of a list: `EACH <item> IN {{<list>}} MAX <n>:` with its DELEGATE or FORK lines beneath',
+  TYPE: 'TYPE became DRIVER — write `DRIVER <driver>` (files, or a driver of the config); a store with no DRIVER is kept by files',
+  CONTEXT: 'CONTEXT was removed — the form of a DELEGATE says the context: `DELEGATE … BY <agent>` hands over all of it, `DELEGATE … BY <agent> AS <template>` only what the template holds, `FORK …` the conversation itself',
+};
+
+/**
+ * A conditional or loop head written without its block colon — the one form
+ * is `IF <condition>:`, `ELSE IF <condition>:`, `ELSE:`, `UNTIL <condition>:`
+ * (and the checked heads, `IF! <condition>:`, `UNTIL!* <condition> MAX <n>:`).
+ * An ELSE holds no condition of its own: any other text on it is an error too,
+ * and an ELSE IF a plain one — its checked or starred forms are not supported.
+ */
+function branchHeadError(token: KeywordToken): string | null {
+  const head = token.raw.trim().split(/\s/)[0];
+  if ((CHECK_KINDS as readonly string[]).includes(token.keyword)) {
+    return opensBlock(token) ? null : `${head} opens a block — write \`${head} <condition>:\``;
+  }
+  return token.keyword === 'ELSE' ? elseHeadError(token) : null;
+}
+
+/** What is wrong with an ELSE head as written: `ELSE:` and `ELSE IF <condition>:` are its forms. */
+function elseHeadError(token: KeywordToken): string | null {
+  const rest = token.rest.trim();
+  if (rest === ':') return null;
+  if (rest === '') return 'ELSE opens a block — write `ELSE:`';
+  // A well-formed `ELSE IF <condition>:` was desugared into ELSE + IF (src/desugar.ts): what is left here is not.
+  const word = rest.split(/\s/)[0].replace(/:$/, '');
+  if (splitControl(word)?.keyword !== 'IF') return 'ELSE takes no condition — write `ELSE:`, or `ELSE IF <condition>:`';
+  if (word !== 'IF') return `\`ELSE ${word}\` is not allowed — an ELSE IF takes a plain condition: write \`ELSE:\` with \`${word} <condition>:\` beneath`;
+  if (!opensBlock(token)) return 'ELSE IF opens a block — write `ELSE IF <condition>:`';
+  return stripTrailingColon(rest.slice(word.length)).trim() ? null : 'ELSE IF needs its condition — write `ELSE IF <condition>:`';
+}
+
+/**
+ * Where the ELSE at `index` stands: right after the body of an IF at its level
+ * (blank lines and comments aside) — the chain is IF, any ELSE IF, at most one
+ * ELSE, an `ELSE IF` being desugared into an ELSE holding an IF (src/desugar.ts).
+ */
+function elseChainError(tokens: Token[], index: number): string | null {
+  const siblings = earlierSiblings(tokens, index);
+  const [previous] = siblings;
+  if (previous && isKeyword(previous, 'IF')) return null;
+  if (!siblings.some(sibling => isKeyword(sibling, 'IF'))) return 'ELSE must follow an IF in the same body';
+  return isKeyword(previous, 'ELSE')
+    ? 'an IF takes one ELSE — this one follows another ELSE: merge their bodies, or make the first one `ELSE IF <condition>:`'
+    : `ELSE must come right after the body of its IF — line ${previous.line} stands between them`;
+}
+
+/** The lines before `index` in the body it stands in, nearest first — deeper lines, blank lines and comments aside. */
+function earlierSiblings(tokens: Token[], index: number): Token[] {
+  const { indent } = tokens[index];
+  const siblings: Token[] = [];
+  for (let previousIndex = index - 1; previousIndex >= 0; previousIndex--) {
+    const previous = tokens[previousIndex];
+    if (isSilent(previous) || previous.indent > indent) continue;
+    if (previous.indent < indent) break;
+    siblings.push(previous);
+  }
+  return siblings;
+}
+
+/** What the lint says of a source's layout: heads, indentation, free blocks. */
+const SAY_LAYOUT = FORMULAS.messages.layout;
+
+/**
+ * Only a line that ends with `:` has more-indented lines beneath it: any other
+ * with lines indented under it is an error — its colon missing, or their
+ * indentation too deep. A conditional or loop head opens a block by what it is,
+ * body or not (branchHeadError). In a SLOTS region a line holds, with no colon,
+ * what blocks.json's `beneath` lets it: a field its rules, a rule its criteria.
+ */
+function headError(tokens: Token[], index: number, inSlots: boolean): string | null {
+  const token = tokens[index];
+  const branch = isKeyword(token) ? branchHeadError(token) : null;
+  if (branch) return branch;
+  return holdsLinesWithoutColon(tokens, index, inSlots) ? linesBeneathError(token) : null;
+}
+
+/** Whether the line at `index` has more-indented lines beneath it with no colon of its own to open them. */
+function holdsLinesWithoutColon(tokens: Token[], index: number, inSlots: boolean): boolean {
+  const token = tokens[index];
+  const next = nextSubstantive(tokens, index + 1);
+  if (next === -1 || tokens[next].indent <= token.indent || !('raw' in token) || token.raw.trimEnd().endsWith(':')) return false;
+  // An exported variable has no body, colon or not: its own error says so.
+  return !exportedVar(token) && !(inSlots && slotsHold(token.raw, tokens[next]));
+}
+
+/** The error of a line with indented lines beneath and no colon — a VAR's names what its colon does. */
+function linesBeneathError(token: Token): string {
+  if (isKeyword(token) && isVarKeyword(token.keyword)) return fill(SAY_LAYOUT.varBeneath, { written: token.raw.trim() });
+  return fill(SAY_LAYOUT.linesBeneath, { written: quoteRaw(token) });
+}
+
+/** Whether the SLOTS line `parent` may hold the line `child` indented beneath it (src/regions.ts `beneath`). */
+function slotsHold(parent: string, child: Token): boolean {
+  const parentClass = slotsLineClass(parent);
+  const childClass = 'raw' in child ? slotsLineClass(child.raw) : null;
+  return parentClass !== null && childClass !== null && slotsLineHolds(parentClass, childClass);
+}
+
+/**
+ * What indentation cannot say unambiguously: a tab in it, and a line stepping
+ * back to a level no line above it opened. Any step is accepted — its width is
+ * style. Read on the lines as written, before desugaring moves any.
+ */
+function indentationErrors(body: string): { line: number; message: string }[] {
+  const errors: { line: number; message: string }[] = [];
+  /** The indentation of the lines enclosing the next one, outermost first. */
+  const open: number[] = [];
+  for (const token of lexRaw(body)) {
+    if (isSilent(token) || isFree(token) || !('raw' in token)) continue;
+    const message = TAB_IN_MARGIN_RE.test(token.raw) ? SAY_LAYOUT.tabInMargin : stepBackError(open, token.indent);
+    if (message) errors.push({ line: token.line, message });
+  }
+  return errors;
+}
+
+/** A tab before a line's first character. */
+const TAB_IN_MARGIN_RE = /^[ ]*\t/;
+
+/**
+ * Where a line at `indent` stands among the `open` indentations above it, which
+ * it updates: the error of a step back to an indentation none of them has.
+ */
+function stepBackError(open: number[], indent: number): string | null {
+  let steppedBack = false;
+  while (open.length && open[open.length - 1] > indent) { open.pop(); steppedBack = true; }
+  const enclosing = open.length ? open[open.length - 1] : 0;
+  if (enclosing !== indent) open.push(indent);
+  return steppedBack && enclosing < indent ? fill(SAY_LAYOUT.stepsBack, { indent }) : null;
+}
+
+/** A free block's head with no closer, and a closer with no head (src/regions.ts). */
+function freeBlockErrors(body: string): { line: number; message: string }[] {
+  return freeLineRoles(body.split(/\r?\n/)).flatMap((role, index) => {
+    if (role.role === FREE_ROLE.head && !role.closed) return [{ line: index + 1, message: fill(SAY_LAYOUT.neverClosed, { key: role.key }) }];
+    if (role.role === FREE_ROLE.stray) return [{ line: index + 1, message: fill(SAY_LAYOUT.closesNothing, { key: role.key }) }];
+    return [];
+  });
+}
+
+/** What is wrong with a decorator line as written: its key, its items. Resolution is the compiler's. */
+function decoratorLineErrors(key: string, rest: string): string[] {
+  const spec = decoratorOf(key);
+  if (!spec) return [unknownDecoratorMessage(key)];
+  const { items, template } = splitDecoratorRest(rest);
+  if (items.length === 0) return [`\`${DECORATOR_MARK}${key}\` needs what it names — a block or a tag: \`${DECORATOR_MARK}${key} <name>\``];
+  const shaped = !template ? []
+    : !spec.shape ? [`\`${DECORATOR_MARK}${key} … AS ${template}\`: ${DECORATOR_MARK}${key} shapes no answer — drop the AS`]
+      : items.length > 1 || items[0].startsWith('#') ? [`\`${DECORATOR_MARK}${key} … AS ${template}\`: AS shapes the answer of one ${spec.shape} — name only that ${spec.shape}`] : [];
+  return [...items.flatMap(item => decoratorItemError(spec, item) ?? []), ...shaped];
 }
 
 /**
@@ -1211,99 +1536,168 @@ function intoError(t: Extract<Token, { kind: 'keyword' }>, owner: string): strin
  * keyword, an undeclared force level, an enum value outside its set, the old
  * DISTILL suffix, and DISTILL's place — alone, directly inside a PROCEDURE that
  * has an `AS` result, once. VAR's place and form, a trailing INTO, a `{{…}}` read
- * where none is possible. Template regions and RAW blocks are the author's text.
+ * where none is possible. Template regions are the author's text.
  */
 export function checkVocabulary(file: string, body: string): LintError[] {
   const errors: LintError[] = [];
   const err = (line: number, message: string) => errors.push({ file, line, message });
   const tokens = lex(body);
-  const varsFile = isVarsFile(file);
+  for (const error of [...freeBlockErrors(body), ...indentationErrors(body)]) err(error.line, error.message);
   /** Enclosing lines, innermost last — a line's parent is the nearest shallower one. */
   const stack: { indent: number; key: string; line: number }[] = [];
+  /** The variables this module exports, by name — each once. */
+  const exportedVars = new Map<string, number>();
+  let exportsNoVariable: boolean | undefined;
   let region = -1;
-  let regionKey = '';
 
-  for (const [index, t] of tokens.entries()) {
-    if (t.kind === 'blank' || t.kind === 'comment' || t.kind === 'rawLine') continue;
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind === 'blank' || token.kind === 'comment') continue;
+    // A free block's line is read by no one — but a `{{…}}` read in it would fail in silence.
+    if (isFree(token)) {
+      if (readsOf(token.raw).length > 0) err(token.line, fill(SAY_LAYOUT.readInFree, { head: token.head }));
+      continue;
+    }
+    const head = headError(tokens, index, region >= 0 && token.indent > region);
+    if (head) err(token.line, head);
     if (region >= 0) {
-      if (t.indent > region) {
-        const typeError = regionKey === 'SLOTS' && 'raw' in t ? slotTypeError(t.raw) : null;
-        if (typeError) err(t.line, typeError);
-        if (regionKey !== 'SLOTS' && 'raw' in t && readsOf(t.raw).length > 0) {
-          err(t.line, `a template's ${regionKey} is literal text — no \`{{…}}\` is read there`);
-        }
+      if (token.indent > region) {
+        const typeError = 'raw' in token ? slotTypeError(token.raw) : null;
+        if (typeError) err(token.line, typeError);
         continue;
       }
       region = -1;
     }
-    while (stack.length && stack[stack.length - 1].indent >= t.indent) stack.pop();
+    while (stack.length && stack[stack.length - 1].indent >= token.indent) stack.pop();
     const parent = stack[stack.length - 1];
-    for (const { read, name, field, as, template } of readsOf('raw' in t ? t.raw : '')) {
-      if (field) err(t.line, `\`${read}\`: reading a field of a variable is not supported yet — read \`{{${name}}}\``);
-      if (as && as !== 'AS') err(t.line, `\`${read}\`: the AS of a read is a shape and takes no force level — write \`{{${name} AS ${template}}}\``);
+    for (const { read, name, field, as, template } of readsOf('raw' in token ? token.raw : '')) {
+      if (field) err(token.line, `\`${read}\`: reading a field of a variable is not supported yet — read \`{{${name}}}\``);
+      if (as && as !== 'AS') err(token.line, `\`${read}\`: the AS of a read is a shape and takes no force level — write \`{{${name} AS ${template}}}\``);
+    }
+
+    // A decorator: its key and its items, then, opening a block, transparent — what it holds stands in its parent.
+    if (token.kind === 'decorator') {
+      for (const message of decoratorLineErrors(token.key, token.rest)) err(token.line, message);
+      if (token.opens) stack.push({ indent: token.indent, key: parent?.key ?? '', line: token.line });
+      continue;
     }
 
     let key = '';
-    if (t.kind === 'blockOpener') {
-      key = t.key === EXPORT_MODIFIER ? t.rest.split(/\s+/)[0] : t.key;
+    if (token.kind === 'blockOpener') {
+      key = token.key === EXPORT_MODIFIER ? token.rest.split(/\s+/)[0] : token.key;
       // `EXPORT PROCEDURE** name:` — the stars are the head's executor mark; only a PROCEDURE takes one.
       const mark = splitExecutorMark(key);
       if (mark.executor) {
         key = mark.word;
-        if (key !== 'PROCEDURE') err(t.line, `\`${key}${executorMark(mark.executor)}\`: only a PROCEDURE head takes an executor mark — a delegate (*) or a program (**) carries its body out`);
+        if (key !== 'PROCEDURE') err(token.line, `\`${key}${executorMark(mark.executor)}\`: only a PROCEDURE head takes an executor mark — a delegate (*) or a program (**) carries its body out`);
       }
-      if (VERBATIM_REGIONS.has(key)) { region = t.indent; regionKey = key; continue; }
-      if ((COMPUTE_SECTIONS as readonly string[]).includes(key)) {
-        if (parent?.key !== 'COMPUTE') err(t.line, `${key} is a section of a COMPUTE block — found inside ${parent?.key || 'the file top'}`);
-      } else if (!blockTypeOf(key)) err(t.line, unknownKeyword(key));
-    } else if (t.kind === 'keyword') {
-      key = t.keyword as string;
+      if (key === SLOTS_REGION) { region = token.indent; continue; }
+      if (TEMPLATE_REGIONS.includes(key)) continue;
+      if (!LINE_OWNERS.has(key) && !blockTypeOf(key)) err(token.line, unknownKeyword(key));
+    } else if (token.kind === 'keyword') {
+      key = token.keyword as string;
       // `!IF` / `!UNTIL` mean nothing: the `!`s after the keyword say who decides the condition.
-      if ((t.level ?? 0) < 0) err(t.line, `\`!${key}\` is not allowed — write ${key}, ${key}! (a judge decides) or ${key}!! (a sealed gate): "${quoteRaw(t)}"`);
+      // `WHEN!` is sugar for WHEN + IF! (desugared before this check); `WHEN!!` has no moment the agent could see.
+      const trigger = triggerLevelError(key, token.level ?? 0);
+      if (trigger) err(token.line, `${trigger}: "${quoteRaw(token)}"`);
+      else if ((token.level ?? 0) < 0) err(token.line, `\`!${key}\` is not allowed — write ${key}, ${key}! (a judge decides) or ${key}!! (a sealed gate): "${quoteRaw(token)}"`);
       // The stars say who carries the condition out, the `!`s who judges it: a condition has one judge.
-      if (t.executor && (t.level ?? 0) > 0) {
-        err(t.line, `\`${t.raw.trim().split(/\s/)[0]}\` is not allowed — a condition has one judge: write ${key}! / ${key}!! (a judge decides) or ${key}* / ${key}** (a delegate or a program decides): "${quoteRaw(t)}"`);
+      if (token.executor && (token.level ?? 0) > 0) {
+        err(token.line, `\`${token.raw.trim().split(/\s/)[0]}\` is not allowed — a condition has one judge: write ${key}! / ${key}!! (a judge decides) or ${key}* / ${key}** (a delegate or a program decides): "${quoteRaw(token)}"`);
       }
-      if (key === 'COMPUTE' && splitBy(t.rest)) err(t.line, 'BY ends only an ASK line — COMPUTE is carried out by a program');
-      // An ASK whose `BY <agent>` comes before its `INTO <name>` — BY must end the line.
-      const askInto = key === 'ASK' ? splitInto(t.rest) : null;
-      const early = askInto ? splitBy(askInto.text) : null;
-      if (early) err(t.line, `BY ${early.name} must end the ASK line — write \`ASK … INTO <name> BY ${early.name}\``);
+      const chain = key === 'ELSE' ? elseChainError(tokens, index) : null;
+      if (chain) err(token.line, chain);
+      if (key === 'COMPUTE' && splitBy(token.rest)) err(token.line, 'BY ends only an ASK, a DELEGATE or a FORK line — COMPUTE is carried out by a program');
+      // A delegation's parts, in their order (src/delegation.ts).
+      if (isDelegationVerb(key)) for (const message of delegationLineErrors(key, token.rest)) err(token.line, message);
+      if (key === WAIT_VERB) for (const message of waitLineErrors(token.rest)) err(token.line, message);
+      if (key === MARK_VERB) for (const message of markLineErrors(token.rest)) err(token.line, message);
+      const removed = REMOVED_KEYWORDS[key];
+      if (removed) err(token.line, `${removed}: "${quoteRaw(token)}"`);
       const base = forceLevelBaseOf(key);
-      if (base && getIntroByKeyword(key) === null) err(t.line, unknownLevel(key, base));
+      if (base && getIntroByKeyword(key) === null) err(token.line, unknownLevel(key, base));
+      // Every list of the language is comma-separated (src/lists.ts).
+      const spaced = WORD_LIST_LINES.includes(key) ? spacedListError(key, token.rest) : null;
+      if (spaced) err(token.line, spaced);
+      // A perimeter says where a policy or a skill holds with no WITH: any other block has none to say.
+      if (key === 'APPLIES' && parseApplies([token.rest]).scopes.length > 0) {
+        const owner = ownerOf(stack.map(entry => entry.key), file);
+        if (!PERIMETER_KINDS.includes(owner.toLowerCase())) err(token.line, `APPLIES: a perimeter (${PERIMETER_FORMS}) goes on a POLICY or a SKILL — found on ${owner}`);
+      }
       const prim = enumPrimitiveFor(key);
-      const value = t.rest.trim().replace(/:$/, '');
+      const value = token.rest.trim().replace(/:$/, '');
       if (prim && value && !prim.values[value]) {
-        err(t.line, `${key}: unknown value \`${value}\` (allowed: ${Object.keys(prim.values).join(', ')})`);
+        err(token.line, `${key}: unknown value \`${value}\` (allowed: ${Object.keys(prim.values).join(', ')})`);
       }
       if (key === 'LASTS' && !(STORE_LIFETIMES as readonly string[]).includes(value)) {
-        err(t.line, `LASTS: unknown value \`${value}\`${didYouMean(value, STORE_LIFETIMES)} (allowed: ${STORE_LIFETIMES.join(', ')})`);
+        err(token.line, `LASTS: unknown value \`${value}\`${didYouMean(value, STORE_LIFETIMES)} (allowed: ${STORE_LIFETIMES.join(', ')})`);
       }
       // DISTILL (D22) was removed: a program carries out a PROCEDURE** or a COMPUTE block.
-      if (DISTILL_RE.test(key) || DISTILL_SUFFIX_RE.test(t.rest.trim())) {
-        err(t.line, `DISTILL was removed — mark the procedure PROCEDURE** or write a COMPUTE block: "${quoteRaw(t)}"`);
+      if (DISTILL_RE.test(key) || DISTILL_SUFFIX_RE.test(token.rest.trim())) {
+        err(token.line, `DISTILL was removed — mark the procedure PROCEDURE** or write a COMPUTE block: "${quoteRaw(token)}"`);
       }
-      if (!isVarKeyword(key) && stack.some(a => a.key === 'VAR') && !isAllowedChild(VAR_BLOCK, key as Keyword)) {
-        err(t.line, notAllowed(key as Keyword, 'VAR', VAR_BLOCK));
+      // DOMAINS was removed: a contract's DOMAIN names a DOMAIN block its BY agent works within (D44).
+      if (key === 'DOMAINS') {
+        err(token.line, `DOMAINS was removed — the files of a domain are its \`EXPORT DOMAIN <name>:\` block's WRITES and READS, and a CONTRACT's \`DOMAIN <name>\` goes to an agent within it (\`@WITHIN <name>\`): "${quoteRaw(token)}"`);
       }
-      if (isVarKeyword(key) && !varsFile) {
+      // WITH became a decorator (src/decorators.ts).
+      if (key === 'WITH') err(token.line, `${WITH_REWRITE}: "${quoteRaw(token)}"`);
+      // OWNS was removed: work is put within a domain by `@WITHIN` (D44).
+      if (key === 'OWNS') {
+        err(token.line, `OWNS was removed — declare the files as \`EXPORT DOMAIN <name>:\` with \`WRITES IN ${splitList(token.rest).join(', ')}\`, and write \`@WITHIN <name>\` above the agent: "${quoteRaw(token)}"`);
+      }
+      if (!isVarKeyword(key) && stack.some(entry => entry.key === 'VAR') && !isAllowedChild(VAR_BLOCK, key as Keyword)) {
+        err(token.line, notAllowed(key as Keyword, 'VAR', VAR_BLOCK));
+      }
+      const exported = exportedVar(token);
+      if (exported) {
+        const decl = readExportedVar(exported);
+        if ('error' in decl) err(token.line, decl.error);
+        else if (exportsNoVariable ??= ownsNoVariable(file, body)) {
+          err(token.line, `\`EXPORT ${exported.rest}\`: a library module exports variables — an agent's file or a team's file declares one in a body (\`VAR ${decl.name}\`), or IMPORTs it`);
+        } else {
+          const first = exportedVars.get(decl.name);
+          if (first !== undefined) err(token.line, `\`${decl.name}\` is exported twice in this module — first at line ${first}`);
+          else exportedVars.set(decl.name, token.line);
+          const next = nextSubstantive(tokens, index + 1);
+          if (next !== -1 && tokens[next].indent > token.indent) err(tokens[next].line, `\`EXPORT ${exported.rest}\` is one line — an exported variable has no body`);
+        }
+      }
+      if (isVarKeyword(key)) {
         const next = nextSubstantive(tokens, index + 1);
-        const deeper = next !== -1 && tokens[next].indent > t.indent;
-        for (const message of varLineErrors(t, stack.map(a => a.key), deeper, file)) err(t.line, message);
+        const deeper = next !== -1 && tokens[next].indent > token.indent;
+        for (const message of varLineErrors(token, stack.map(entry => entry.key), deeper, file)) err(token.line, message);
       }
-      const into = intoError(t, ownerOf(stack.map(a => a.key), file));
-      if (into) err(t.line, into);
-    } else if (t.kind === 'unknown') {
-      const word = t.raw.match(KEYWORD_LIKE_RE)?.[1];
-      if (word) {
+      const into = intoError(token);
+      if (into) err(token.line, into);
+    } else if (token.kind === 'unknown' && /^\s*!WITH\b/.test(token.raw)) {
+      err(token.line, `!WITH was removed — a policy says where it holds with its APPLIES line: to keep lines out of one, narrow its perimeter: "${token.raw.trim()}"`);
+    } else if (token.kind === 'unknown') {
+      const word = token.raw.match(KEYWORD_LIKE_RE)?.[1];
+      const starred = starredTrigger(token.raw);
+      if (starred) {
+        err(token.line, `${triggerLevelError(starred.key, starred.level, starred.stars)}: "${token.raw.trim()}"`);
+      } else if (word) {
         const base = forceLevelBaseOf(word);
-        err(t.line, base ? unknownLevel(word, base) : unknownKeyword(word));
+        // A keyword alone on its line — `FOR`, `EACH`, `MUST` — lacks what it says.
+        // A retired word alone on its line (`PARALLEL:`, `STRATEGY`) is told its rewrite, not what it lacks.
+        const retired = REMOVED_KEYWORDS[word];
+        if (retired) err(token.line, `${retired}: "${token.raw.trim()}"`);
+        else if (KEYWORDS.includes(word) || (base && getIntroByKeyword(word) !== null)) err(token.line, `${word} needs ${BARE_NEEDS[base ?? word] ?? 'its text on the same line'}`);
+        else err(token.line, base ? unknownLevel(word, base) : unknownKeyword(word));
       }
     }
-    stack.push({ indent: t.indent, key, line: t.line });
+    // `EACH <item> IN {{<list>}}` opens a flow's block, no DIMENSION line (src/vars.ts parseEachHead).
+    const eachBlock = key === 'EACH' && token.kind === 'keyword' && parseEachHead(token.rest) !== null;
+    const placed = eachBlock ? null : placementError(key, parent?.key, token.kind === 'blockOpener' || opensBlock(token));
+    if (placed) err(token.line, placed);
+    stack.push({ indent: token.indent, key, line: token.line });
   }
 
   errors.push(...computeBlockErrors(file, body));
+  // A decorator decorating no block: the parser's to see (src/parseBlocks.ts), the lint's to report.
+  errors.push(...parseBlocks(body).errors.filter(error => error.decorator).map(error => ({ file, line: error.line, message: error.message })));
+  // What a `~` starts is waited for in its own block, and read after its WAIT (src/delegation.ts).
+  errors.push(...concurrencyErrors(buildTree(tokens)).map(error => ({ file, ...error })));
   return errors;
 }
 
@@ -1311,62 +1705,67 @@ export function checkVocabulary(file: string, body: string): LintError[] {
  * A COMPUTE block's shape (src/executor.ts): ABOUT and rules on top, then
  * REQUIRE:, RETURN AS <template>: and ENSURE:, once each, in this order, none
  * empty. REQUIRE and ENSURE hold rules and IF only; RETURN holds what a program
- * can carry out — DO, COMPUTE, IF, UNTIL and rules — never ASK, RUN, MEM or VAR.
+ * can carry out — DO, COMPUTE, IF, UNTIL and rules — never DELEGATE, FORK, WAIT, RUN, MEM, WITH or VAR.
  */
 function computeBlockErrors(file: string, body: string): LintError[] {
   const errors: LintError[] = [];
   const err = (line: number, message: string) => errors.push({ file, line, message });
-  const isRule = (keyword: string) => forceLevelBaseOf(keyword) !== null && forceLevelBaseOf(keyword) !== 'AS' && forceLevelBaseOf(keyword) !== 'MEM';
   const RETURN_LINES = new Set(['DO', 'COMPUTE']);
   const RETURN_BLOCKS = new Set(['IF', 'ELSE', 'UNTIL']);
+  /** Beside rules, what every section admits — then what each admits of lines and of blocks: RETURN its own, the others an IF alone. */
+  const ANYWHERE = new Set(['ELSE']);
+  const SECTION_ADMITS: Record<string, Record<Node['type'], ReadonlySet<string>>> = { RETURN: { line: RETURN_LINES, block: RETURN_BLOCKS } };
+  const OTHER_SECTION_ADMITS: Record<Node['type'], ReadonlySet<string>> = { line: new Set(), block: new Set(['IF']) };
+  /** The lines that may stand on top of a COMPUTE block beside its rules. */
+  const TOP_LINES = new Set(['ABOUT', 'APPLIES']);
+  const topLineErrors = (child: Line, name: string): void => {
+    if (TOP_LINES.has(child.keyword) || isRuleKeyword(child.keyword)) return;
+    err(child.line, `${child.keyword} is not allowed on top of COMPUTE \`${name}\` — ABOUT and rules on how the script is written, then REQUIRE:, RETURN AS <template>: and ENSURE:`);
+  };
   const check = (nodes: Node[], section: string, name: string): void => {
-    for (const c of nodes) {
-      const kw = c.type === 'line' ? c.keyword : c.key;
-      const allowed = section === 'RETURN'
-        ? isRule(kw) || kw === 'ELSE' || (c.type === 'line' ? RETURN_LINES.has(kw) : RETURN_BLOCKS.has(kw))
-        : isRule(kw) || kw === 'ELSE' || (c.type === 'block' && kw === 'IF');
-      const line = c.type === 'line' ? c.line : c.startLine;
+    for (const child of nodes) {
+      const kw = child.type === 'line' ? child.keyword : child.key;
+      const allowed = isRuleKeyword(kw) || ANYWHERE.has(kw) || (SECTION_ADMITS[section] ?? OTHER_SECTION_ADMITS)[child.type].has(kw);
+      const line = child.type === 'line' ? child.line : child.startLine;
       if (!allowed) {
         err(line, section === 'RETURN'
           ? `${kw} is not allowed in RETURN of COMPUTE \`${name}\` — a program carries it out: DO, COMPUTE, IF, UNTIL and rules only`
           : `${kw} is not allowed in ${section} of COMPUTE \`${name}\` — it holds only rules (MUST, NEVER, …) and IF`);
         continue;
       }
-      if (c.type === 'block') check(c.children, section, name);
+      if (child.type === 'block') check(child.children, section, name);
     }
   };
   const visit = (blocks: Node[]): void => {
-    for (const b of blocks) {
-      if (b.type !== 'block') continue;
-      if (!b.computed) { visit(b.children); continue; }
-      const name = b.name ?? '';
+    for (const block of blocks) {
+      if (block.type !== 'block') continue;
+      if (!block.computed) { visit(block.children); continue; }
+      const name = block.name ?? '';
       const seen: string[] = [];
-      for (const c of b.children) {
-        if (c.type === 'line') {
-          if (c.keyword !== 'ABOUT' && c.keyword !== 'TAGS' && !isRule(c.keyword)) {
-            err(c.line, `${c.keyword} is not allowed on top of COMPUTE \`${name}\` — ABOUT and rules on how the script is written, then REQUIRE:, RETURN AS <template>: and ENSURE:`);
-          }
+      for (const child of block.children) {
+        if (child.type === 'line') {
+          topLineErrors(child, name);
           continue;
         }
-        if (!(COMPUTE_SECTIONS as readonly string[]).includes(c.key)) {
-          err(c.startLine, `${c.key} is not allowed on top of COMPUTE \`${name}\` — its sections are REQUIRE:, RETURN AS <template>: and ENSURE:`);
+        if (!(COMPUTE_SECTIONS as readonly string[]).includes(child.key)) {
+          err(child.startLine, `${child.key} is not allowed on top of COMPUTE \`${name}\` — its sections are REQUIRE:, RETURN AS <template>: and ENSURE:`);
           continue;
         }
         const expected = COMPUTE_SECTIONS[seen.length];
-        if (seen.includes(c.key) || c.key !== expected) {
-          err(c.startLine, `${c.key} in COMPUTE \`${name}\` is out of order or repeated — REQUIRE:, RETURN AS <template>:, ENSURE:, once each`);
+        if (seen.includes(child.key) || child.key !== expected) {
+          err(child.startLine, `${child.key} in COMPUTE \`${name}\` is out of order or repeated — REQUIRE:, RETURN AS <template>:, ENSURE:, once each`);
         }
-        seen.push(c.key);
-        if (c.key === 'RETURN') {
-          const head = `${c.name ?? ''} ${c.rest}`.trim();   // the parser splits `AS <template>` into name and rest
-          if (/^AS!+\s/.test(head)) err(c.startLine, 'RETURN AS takes no force level — the program\'s result is always checked against its template');
-          else if (!returnShape(head)) err(c.startLine, `RETURN in COMPUTE \`${name}\` needs its result shape — write \`RETURN AS <template>:\``);
+        seen.push(child.key);
+        if (child.key === 'RETURN') {
+          const head = `${child.name ?? ''} ${child.rest}`.trim();   // the parser splits `AS <template>` into name and rest
+          if (/^AS!+\s/.test(head)) err(child.startLine, 'RETURN AS takes no force level — the program\'s result is always checked against its template');
+          else if (!returnShape(head)) err(child.startLine, `RETURN in COMPUTE \`${name}\` needs its result shape — write \`RETURN AS <template>:\``);
         }
-        if (c.children.length === 0) err(c.startLine, `${c.key} in COMPUTE \`${name}\` holds no line — write at least one`);
-        check(c.children, c.key, name);
+        if (child.children.length === 0) err(child.startLine, `${child.key} in COMPUTE \`${name}\` holds no line — write at least one`);
+        check(child.children, child.key, name);
       }
       for (const section of COMPUTE_SECTIONS) {
-        if (!seen.includes(section)) err(b.startLine, `COMPUTE \`${name}\` needs its ${section} section — REQUIRE:, RETURN AS <template>: and ENSURE:, in this order`);
+        if (!seen.includes(section)) err(block.startLine, `COMPUTE \`${name}\` needs its ${section} section — REQUIRE:, RETURN AS <template>: and ENSURE:, in this order`);
       }
     }
   };
@@ -1374,47 +1773,106 @@ function computeBlockErrors(file: string, body: string): LintError[] {
   return errors;
 }
 
-export function lintFile(file: string, body: string, options: LintOptions = {}): LintError[] {
-  return [...checkVocabulary(file, body), ...lintByKind(file, body, options)];
+export function lintFile(file: string, body: string): LintError[] {
+  // Both checks read a list's form (the vocabulary's, and APPLIES's own payload check): one error per line and message.
+  const seen = new Set<string>();
+  return [...checkVocabulary(file, body), ...lintByKind(file, body)].filter(error => {
+    const key = `${error.line}\0${error.message}`;
+    return !seen.has(key) && !!seen.add(key);
+  });
 }
 
-function lintByKind(file: string, body: string, options: LintOptions): LintError[] {
-  if (LEGACY_AGENT_DIR_RE.test(file)) {
-    return [{
-      file, line: 1,
-      message: 'retired layout: agents are flat `<name>.ap` files holding an EXPORT AGENT block, not `definitions/<name>/agent.ap`',
-    }];
-  }
-  // A vars.ap holds only declarations: its own parser is its lint.
-  if (isVarsFile(file)) return parseVarsAp(body, file).errors;
+/** An agent's file or a team's file: a variable exported there would be no one's — library modules export them. */
+function ownsNoVariable(_file: string, body: string): boolean {
+  return parseBlocks(body).blocks.some(block => AGENT_KEYS.has(block.key) || block.key === TEAM_KEY);
+}
+
+/**
+ * A module's text with its top-level `EXPORT VAR` lines blanked — line numbers
+ * kept — and whether nothing else but imports, comments and blanks is left.
+ */
+function withoutExportedVars(body: string): { body: string; onlyVars: boolean } {
+  const lines = body.split(/\r?\n/);
+  const tokens = lex(body);
+  const exported = tokens.filter(token => exportedVar(token)?.indent === 0).map(token => token.line);
+  if (exported.length === 0) return { body, onlyVars: false };
+  for (const line of exported) lines[line - 1] = '';
+  const rest = tokens.filter(token => token.kind !== 'blank' && token.kind !== 'comment' && !exported.includes(token.line)
+    && !(token.kind === 'keyword' && token.keyword === 'IMPORT'));
+  return { body: lines.join('\n'), onlyVars: rest.length === 0 };
+}
+
+/** The lint of one kind of file: the errors of its text. */
+type KindLint = (file: string, body: string) => LintError[];
+
+/**
+ * The kinds with no lint of their own: skill and tool (an agent's block shape),
+ * agent (recognised by content, never by folder) and generic (no kind-folder).
+ */
+type UnlintedKind = 'skill' | 'tool' | 'agent' | 'generic';
+
+/**
+ * Each kind's own lint, looked up by the kind its folder names. Keyed by
+ * IngestKind, the kinds of the one kind registry (src/ingest.ts): a kind added
+ * there does not compile until it gets its lint here or joins UnlintedKind.
+ */
+const KIND_LINTS: Record<Exclude<IngestKind, UnlintedKind>, KindLint> = {
+  policy: lintPolicy,
+  procedure: lintProcedure,
+  role: lintRole,
+  template: lintTemplate,
+  flow: lintFlow,
+  store: lintStore,
+  dimension: lintDimension,
+  domain: lintDomain,
+};
+
+/** Whether a kind has its own lint — an own key only, so a plugin named `constructor` is not Object's. */
+function hasOwnLint(kind: string): kind is keyof typeof KIND_LINTS {
+  return Object.hasOwn(KIND_LINTS, kind);
+}
+
+/** A file of a kind with no lint: a `.ap` holds agent blocks (agents, teams, tools, skills), any other file nothing to check. */
+function lintUnkinded(file: string, body: string): LintError[] {
+  return file.endsWith('.ap') ? lintAgentBlocks(file, body) : [];
+}
+
+/**
+ * The lint of a kind: its own; else, for a plugin's kind, the single-block lint
+ * checked by the plugin's record; else the agent blocks' lint of a `.ap` file.
+ */
+function lintOfKind(kind: IngestKind): KindLint {
+  if (hasOwnLint(kind)) return KIND_LINTS[kind];
+  const plugin = pluginOf(kind);
+  if (plugin) return (file, body) => lintSingleBlockKind(file, body, plugin.key, block => pluginBlockErrors(file, [block]));
+  return lintUnkinded;
+}
+
+function lintByKind(file: string, body: string): LintError[] {
+  if (LEGACY_AGENT_DIR_RE.test(file)) return [{ file, line: 1, message: SAY_LAYOUT.retiredAgentDir }];
   // Agent and orchestration files are validated by `lintAgentBlocks`. They are
   // recognised by content, ahead of the dir switch, because they carry FLOW/ROLE
   // blocks that are NOT the file's kind and may sit under a build-output
   // `templates/` ancestor that the dir switch would misread.
-  // Their FLOW blocks (a team's flows.ap) take the same block contracts as a
-  // flow file: FLOW, STEP, PARALLEL and their branches, wherever they live.
+  // Their FLOW blocks (a team's file) take the same block contracts as a
+  // flow file: FLOW, STEP, EACH and their branches, wherever they live.
   if (isAgentOrOrchestration(file, body)) {
-    return [...lintAgentBlocks(file, body), ...validateBlockContracts(desugar(lex(body)), file)];
+    const blocks = parseBlocks(body).blocks;
+    return [...lintAgentBlocks(file, body), ...validateBlockContracts(desugar(lex(body)), file), ...dimensionBlockErrors(file, blocks), ...pluginBlockErrors(file, blocks), ...teamBlockErrors(file, blocks)];
   }
+
+  // A module's exported variables are its kind lint's no business: they are
+  // the vocabulary check's. A module that only exports variables has no kind.
+  const declarations = withoutExportedVars(body);
+  if (declarations.onlyVars) return [];
+  body = declarations.body;
 
   // Otherwise the lint dispatch is dir-authoritative: the kind-folder a file
   // lives under names the linter, never a suffix and never a block. A loose
   // `policies/x.ap` holding only ALWAYS/NEVER lines is still a policy.
   // `kindFromDir` derives this from the one kind registry.
-  switch (kindFromDir(file)) {
-    case 'policy':    return lintPolicy(file, body, options);
-    case 'playbook':  return lintPlaybook(file, body, options);
-    case 'procedure': return lintProcedure(file, body, options);
-    case 'role':      return lintRole(file, body, options);
-    case 'template':  return lintTemplate(file, body, options);
-    case 'flow':      return lintFlow(file, body, options);
-    case 'store':     return lintStore(file, body, options);
-  }
-  // tool / generic (agents, teams, orchestration): a `.ap` holding an
-  // `EXPORT AGENT … AS …` block or the file-top AS/MANDATE form — validated by
-  // `lintAgentBlocks`. Tools have no dedicated linter and inline cleanly here.
-  if (file.endsWith('.ap'))           return lintAgentBlocks(file, body);
-  return [];
+  const lint = lintOfKind(kindFromDir(file));
+  return lint(file, body);
 }
 
 /**
@@ -1426,47 +1884,58 @@ export function lineOfName(path: string, name: string, on: 'use' | 'import' = 'u
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`(^|[\\s\`(,])${escaped}($|[\\s:\`),])`);
   const lines = readFileSync(path, 'utf-8').split(/\r?\n/);
-  const i = lines.findIndex(l => /^\s*IMPORT\s/.test(l) === (on === 'import') && re.test(l));
-  return i + 1 || 1;
+  const lineIndex = lines.findIndex(line => /^\s*IMPORT\s/.test(line) === (on === 'import') && re.test(line));
+  return lineIndex + 1 || 1;
 }
 
 export function formatErrors(errors: LintError[]): string {
-  return errors.map(e => {
-    const tag = e.severity === 'warning' ? 'warning' : 'error';
-    const col = e.col !== undefined ? `:${e.col}` : '';
-    const code = e.code ? `[${e.code}] ` : '';
-    return `${tag}  ${e.file}:${e.line}${col}  ${code}${e.message}`;
+  return errors.map(error => {
+    const tag = error.severity === 'warning' ? 'warning' : 'error';
+    const col = error.col !== undefined ? `:${error.col}` : '';
+    const code = error.code ? `[${error.code}] ` : '';
+    return `${tag}  ${error.file}:${error.line}${col}  ${code}${error.message}`;
   }).join('\n');
 }
 
 /**
  * The checked heads (`IF!`, `IF!!`, …) of a source no document builder walks —
- * a playbook, the procedures it runs, a team's flows.ap as AGENTS.md renders it
- * — judged by `condCheckOf`, where each stands. Without `agentOf` (a playbook)
- * no executable is anywhere. With it (a team's flows.ap, BY lines already
+ * a standalone file, the procedures it runs, a team's file as AGENTS.md renders it
+ * — judged by `condCheckOf`, where each stands. Without `agentOf` (a standalone file)
+ * no executable is anywhere. With it (a team's file, BY lines already
  * resolved to agents): a step's head is its BY agent's, a head between a
  * flow's steps is the flow's, and one in the team's routing has none.
  */
 export function checkedHeadIssues(
-  file: string, source: string, checks: { rounds: number } | null | undefined, agentOf?: (by: string) => string | null,
+  file: string, source: string, checks: object | null | undefined, agentOf?: (by: string) => string | null,
 ): LintError[] {
   const issues: LintError[] = [];
-  const keyOf = (n: TreeNode): string => (n.token.kind === 'keyword' ? n.token.keyword as string : n.token.kind === 'blockOpener' ? n.token.key : '');
-  const visit = (nodes: TreeNode[], site: CheckSite): void => {
-    for (const n of nodes) {
-      const t = n.token;
-      const key = keyOf(n);
-      if (t.kind === 'keyword' && (key === 'IF' || key === 'UNTIL')) {
-        const { issue } = condCheckOf(key as CheckKind, t.level ?? 0, stripTrailingColon(t.rest), site, checks);
-        if (issue) issues.push({ file, line: t.line, ...issue });
+  const keyOf = (node: TreeNode): string => (node.token.kind === 'keyword' ? node.token.keyword as string : node.token.kind === 'blockOpener' ? node.token.key : '');
+  const visit = (nodes: TreeNode[], site: CheckSite, parent: { keyword: string; condition: string } | null = null): void => {
+    const first = nodes.find(node => node.token.kind !== 'blank');
+    for (const node of nodes) {
+      const token = node.token;
+      const key = keyOf(node);
+      if (token.kind === 'keyword' && (key === 'IF' || key === 'UNTIL')) {
+        const split = splitMax(stripTrailingColon(token.rest));
+        const { condition } = split;
+        // The IF! of a desugared WHEN! reports as WHEN! — the head the author wrote.
+        const head = sugaredHead(parent, node === first, token.level ?? 0, condition) ?? checkedKeyword(key as CheckKind, token.level ?? 0);
+        // A loop a judge, a delegate or a program ends writes its MAX (src/check.ts maxIssue).
+        const bounded = (token.level ?? 0) > 0 || (token.executor ?? 0) > 0;
+        const max = maxIssue(key as CheckKind, `${head}${executorMark(token.executor ?? 0)}`, bounded, split);
+        if (max) issues.push({ file, line: token.line, message: max });
+        const { issue } = condCheckOf(key as CheckKind, token.level ?? 0, condition, site, checks, head, split.max);
+        if (issue) issues.push({ file, line: token.line, ...issue });
       }
       let inner = site;
       if (agentOf && key === 'FLOW') inner = { at: 'flow' };
-      if (agentOf && key === 'STEP') {
-        const by = n.children.find(c => keyOf(c) === 'BY');
-        inner = { at: 'step', agent: by && by.token.kind === 'keyword' ? agentOf(stripTrailingColon(by.token.rest).trim()) : null };
+      // In a flow, a DELEGATE block's agent checks the conditions among its lines; whoever runs the flow checks none yet.
+      if (agentOf && key === 'STEP') inner = { at: 'flow' };
+      if (agentOf && token.kind === 'keyword' && isDelegationVerb(key) && site.at !== 'none') {
+        const by = parseDelegation(key, token.rest).by;
+        inner = { at: 'step', agent: by ? agentOf(by) : null };
       }
-      visit(n.children, inner);
+      visit(node.children, inner, token.kind === 'keyword' && key === 'WHEN' ? { keyword: 'WHEN', condition: stripTrailingColon(token.rest) } : null);
     }
   };
   visit(buildTree(lex(source)), { at: 'none' });

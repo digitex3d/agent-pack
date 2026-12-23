@@ -12,7 +12,7 @@
  *
  * Type coverage mirrors shapeCompiler's grammar:
  *   TEXT [MIN_WORDS n | MAX_WORDS n | REGEX /p/] · NUMBER n..m / >=n / <=n
- *   · ENUM[a b c] · <template> · LIST <template> [range]
+ *   · ENUM[a, b, c] · <template> · LIST <template> [range]
  * Unknown type expressions (e.g. `JSON`) validate as "any value" — the same
  * pass-through-verbatim stance shapeCompiler takes when rendering them.
  *
@@ -21,16 +21,18 @@
  * nested object against its own template, all the way down.
  */
 import { parseTemplate, type ParsedTemplate } from './shapeCompiler.js';
-import type { ApSlotType } from './apdoc/types.js';
+import type { ApSlotType, SLOT_KIND } from './apdoc/types.js';
 import { addressName } from './apdoc/ids.js';
+import { splitList } from './lists.js';
 
+/** A slot's machine spec — plain data, so a compiled document carries it: a text's `regex` is the source of its pattern. Its kinds are ApSlotType's (src/apdoc/types.ts). */
 export type SlotTypeSpec =
-  | { kind: 'text'; minWords?: number; maxWords?: number; regex?: RegExp }
-  | { kind: 'number'; min?: number; max?: number }
-  | { kind: 'enum'; values: string[] }
-  | { kind: 'shape'; ref: string }
-  | { kind: 'list'; ref: string; min?: number; max?: number }
-  | { kind: 'any'; raw: string };
+  | { kind: typeof SLOT_KIND.text; minWords?: number; maxWords?: number; regex?: string }
+  | { kind: typeof SLOT_KIND.number; min?: number; max?: number }
+  | { kind: typeof SLOT_KIND.enum; values: string[] }
+  | { kind: typeof SLOT_KIND.shape; ref: string }
+  | { kind: typeof SLOT_KIND.list; ref: string; min?: number; max?: number }
+  | { kind: typeof SLOT_KIND.any; raw: string };
 
 /** One validation failure, anchored to the offending field. */
 export interface SchemaIssue {
@@ -44,11 +46,11 @@ interface ParsedRange {
 }
 
 /** Parse a range expression: `a..b`, `>=n`, `<=n`. Empty on no match. */
-function parseRange(s: string): ParsedRange {
-  let m: RegExpMatchArray | null;
-  if ((m = s.match(/^(\d+)\.\.(\d+)/))) return { min: Number(m[1]), max: Number(m[2]) };
-  if ((m = s.match(/^>=\s*(\d+)/))) return { min: Number(m[1]) };
-  if ((m = s.match(/^<=\s*(\d+)/))) return { max: Number(m[1]) };
+function parseRange(text: string): ParsedRange {
+  let match: RegExpMatchArray | null;
+  if ((match = text.match(/^(\d+)\.\.(\d+)/))) return { min: Number(match[1]), max: Number(match[2]) };
+  if ((match = text.match(/^>=\s*(\d+)/))) return { min: Number(match[1]) };
+  if ((match = text.match(/^<=\s*(\d+)/))) return { max: Number(match[1]) };
   return {};
 }
 
@@ -57,38 +59,40 @@ function parseRange(s: string): ParsedRange {
  * shapeCompiler's `typeToPhrase` exactly — same grammar, different output.
  */
 export function parseTypeSpec(rawType: string): SlotTypeSpec {
-  let m: RegExpMatchArray | null;
-  if ((m = rawType.match(/^LIST\s+<([a-z][a-z0-9_-]*)>\s*(.*)$/i))) {
-    return { kind: 'list', ref: m[1], ...parseRange(m[2].trim()) };
+  let match: RegExpMatchArray | null;
+  if ((match = rawType.match(/^LIST\s+<([a-z][a-z0-9_-]*)>\s*(.*)$/i))) {
+    return { kind: 'list', ref: match[1], ...parseRange(match[2].trim()) };
   }
-  if ((m = rawType.match(/^<([a-z][a-z0-9_-]*)>$/))) return { kind: 'shape', ref: m[1] };
-  if ((m = rawType.match(/^ENUM\[(.*)\]$/i))) {
-    return { kind: 'enum', values: m[1].trim().split(/\s+/).filter(Boolean) };
+  if ((match = rawType.match(/^<([a-z][a-z0-9_-]*)>$/))) return { kind: 'shape', ref: match[1] };
+  if ((match = rawType.match(/^ENUM\[(.*)\]$/i))) {
+    return { kind: 'enum', values: splitList(match[1]) };
   }
-  if ((m = rawType.match(/^NUMBER\b\s*(.*)$/i))) {
-    return { kind: 'number', ...parseRange(m[1].trim()) };
+  if ((match = rawType.match(/^NUMBER\b\s*(.*)$/i))) {
+    return { kind: 'number', ...parseRange(match[1].trim()) };
   }
-  if ((m = rawType.match(/^TEXT\b\s*(.*)$/i))) {
-    const rest = m[1].trim();
+  if ((match = rawType.match(/^TEXT\b\s*(.*)$/i))) {
+    const rest = match[1].trim();
     const spec: SlotTypeSpec = { kind: 'text' };
-    let c: RegExpMatchArray | null;
-    if ((c = rest.match(/MIN_WORDS\s+(\d+)/i))) spec.minWords = Number(c[1]);
-    if ((c = rest.match(/MAX_WORDS\s+(\d+)/i))) spec.maxWords = Number(c[1]);
-    if ((c = rest.match(/REGEX\s+\/(.*)\//i))) spec.regex = new RegExp(c[1]);
+    const minWords = rest.match(/MIN_WORDS\s+(\d+)/i);
+    if (minWords) spec.minWords = Number(minWords[1]);
+    const maxWords = rest.match(/MAX_WORDS\s+(\d+)/i);
+    if (maxWords) spec.maxWords = Number(maxWords[1]);
+    const regex = rest.match(/REGEX\s+\/(.*)\//i);
+    if (regex) spec.regex = new RegExp(regex[1]).source;
     return spec;
   }
   return { kind: 'any', raw: rawType };
 }
 
-function wordCount(s: string): number {
-  const words = s.trim().split(/\s+/).filter(Boolean);
+function wordCount(text: string): number {
+  const words = text.trim().split(/\s+/).filter(Boolean);
   return words.length;
 }
 
-function describeValue(v: unknown): string {
-  if (v === null) return 'null';
-  if (Array.isArray(v)) return 'an array';
-  return typeof v === 'object' ? 'an object' : `${typeof v} "${String(v)}"`;
+function describeValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'an array';
+  return typeof value === 'object' ? 'an object' : `${typeof value} "${String(value)}"`;
 }
 
 /** A slot as the validator sees it: name, optional, resolved type spec. */
@@ -98,14 +102,31 @@ export interface SlotSpec {
   spec: SlotTypeSpec;
 }
 
-/** A template name → its slots, or null when the caller cannot resolve it. */
-export type SlotResolver = (template: string) => readonly SlotSpec[] | null;
+/**
+ * A template name → its slots, or its type when it is a scalar template
+ * (`TEMPLATE check: TEXT MAX_WORDS 12`) — null when the caller cannot resolve it.
+ */
+export type SlotResolver = (template: string) => readonly SlotSpec[] | SlotTypeSpec | null;
 
-/** A nested record's issues, their fields prefixed with where the record sits. */
+/** The type of a scalar template the resolver names — null for a record template or none. */
+function scalarOf(ref: string, resolve?: SlotResolver): SlotTypeSpec | null {
+  const resolved = resolve?.(ref);
+  return resolved && !Array.isArray(resolved) ? resolved as SlotTypeSpec : null;
+}
+
+/** The slots of a record template the resolver names — null for a scalar template or none. */
+function slotsOf(ref: string, resolve?: SlotResolver): readonly SlotSpec[] | null {
+  const resolved = resolve?.(ref);
+  return Array.isArray(resolved) ? resolved : null;
+}
+
+/** A nested value's issues, their fields prefixed with where it sits: a scalar against its type, a record against its slots. */
 function nestedIssues(at: string, value: unknown, ref: string, resolve?: SlotResolver): SchemaIssue[] {
-  const slots = resolve?.(ref);
+  const scalar = scalarOf(ref, resolve);
+  if (scalar) return checkSlot({ name: at, optional: false, spec: scalar }, value, resolve);
+  const slots = slotsOf(ref, resolve);
   if (!slots) return [];
-  return validateRecord(value, slots, resolve).map(i => ({ ...i, field: i.field === '(root)' ? at : `${at}.${i.field}` }));
+  return validateRecord(value, slots, resolve).map(issue => ({ ...issue, field: issue.field === '(root)' ? at : `${at}.${issue.field}` }));
 }
 
 /** Validate one field value against its slot spec. */
@@ -144,12 +165,14 @@ function checkSlot(slot: SlotSpec, value: unknown, resolve?: SlotResolver): Sche
       if (spec.maxWords !== undefined && words > spec.maxWords) {
         issues.push({ field, message: `expected ≤${spec.maxWords} words, got ${words}` });
       }
-      if (spec.regex && !spec.regex.test(value)) {
-        issues.push({ field, message: `expected text matching ${spec.regex}, got "${value}"` });
+      const pattern = spec.regex !== undefined ? new RegExp(spec.regex) : null;
+      if (pattern && !pattern.test(value)) {
+        issues.push({ field, message: `expected text matching ${pattern}, got "${value}"` });
       }
       return issues;
     }
     case 'shape': {
+      if (scalarOf(spec.ref, resolve)) return nestedIssues(field, value, spec.ref, resolve);
       if (typeof value !== 'object' || value === null || Array.isArray(value)) {
         return [{ field, message: `expected an object (shape <${spec.ref}>), got ${describeValue(value)}` }];
       }
@@ -165,7 +188,7 @@ function checkSlot(slot: SlotSpec, value: unknown, resolve?: SlotResolver): Sche
       if (spec.max !== undefined && value.length > spec.max) {
         return [{ field, message: `expected ≤${spec.max} items, got ${value.length}` }];
       }
-      return value.flatMap((item, i) => nestedIssues(`${field}[${i}]`, item, spec.ref, resolve));
+      return value.flatMap((item, index) => nestedIssues(`${field}[${index}]`, item, spec.ref, resolve));
     }
     case 'any':
       return [];
@@ -179,27 +202,29 @@ function checkSlot(slot: SlotSpec, value: unknown, resolve?: SlotResolver): Sche
  * accepted stray field is schema drift.
  */
 export function validateSlots(value: unknown, template: ParsedTemplate): SchemaIssue[] {
-  return validateRecord(value, template.slots.map(s => ({ name: s.name, optional: s.optional, spec: parseTypeSpec(s.rawType) })));
+  return validateRecord(value, template.slots.map(slot => ({ name: slot.name, optional: slot.optional, spec: parseTypeSpec(slot.rawType) })));
 }
 
 /** A compiled document's slot type as a validator spec — the two are mirrors. */
-export function specOfSlotType(t: ApSlotType): SlotTypeSpec {
-  switch (t.kind) {
-    case 'text': return { kind: 'text', minWords: t.minWords, maxWords: t.maxWords, regex: t.regex !== undefined ? new RegExp(t.regex) : undefined };
-    case 'number': return { kind: 'number', min: t.min, max: t.max };
-    case 'enum': return { kind: 'enum', values: t.values };
-    case 'shape': return { kind: 'shape', ref: addressName(t.ref.target) };
-    case 'list': return { kind: 'list', ref: addressName(t.ref.target), min: t.min, max: t.max };
-    case 'any': return { kind: 'any', raw: t.raw };
+export function specOfSlotType(slotType: ApSlotType): SlotTypeSpec {
+  switch (slotType.kind) {
+    case 'text': return { kind: 'text', minWords: slotType.minWords, maxWords: slotType.maxWords, regex: slotType.regex };
+    case 'number': return { kind: 'number', min: slotType.min, max: slotType.max };
+    case 'enum': return { kind: 'enum', values: slotType.values };
+    case 'shape': return { kind: 'shape', ref: addressName(slotType.ref.target) };
+    case 'list': return { kind: 'list', ref: addressName(slotType.ref.target), min: slotType.min, max: slotType.max };
+    case 'any': return { kind: 'any', raw: slotType.raw };
   }
 }
 
-/**
- * Compiled slots as the validator and the schema compiler read them —
- * `allOptional` for a partial write, where no slot is required.
- */
-export function slotSpecsOf(slots: readonly { name: string; optional: boolean; type: ApSlotType }[], allOptional = false): SlotSpec[] {
-  return slots.map(s => ({ name: s.name, optional: allOptional || s.optional, spec: specOfSlotType(s.type) }));
+/** Compiled slots as the validator and the schema compiler read them. */
+export function slotSpecsOf(slots: readonly { name: string; optional: boolean; type: ApSlotType }[]): SlotSpec[] {
+  return slots.map(slot => ({ name: slot.name, optional: slot.optional, spec: specOfSlotType(slot.type) }));
+}
+
+/** Slot specs for a partial write, where no slot is required. */
+export function optionalSpecs(specs: readonly SlotSpec[]): SlotSpec[] {
+  return specs.map(slot => ({ ...slot, optional: true }));
 }
 
 /**
@@ -212,7 +237,7 @@ export function validateRecord(value: unknown, slots: readonly SlotSpec[], resol
   }
   const record = value as Record<string, unknown>;
   const issues: SchemaIssue[] = [];
-  const known = new Set(slots.map(s => s.name));
+  const known = new Set(slots.map(slot => slot.name));
 
   for (const key of Object.keys(record)) {
     if (!known.has(key)) {
@@ -221,12 +246,12 @@ export function validateRecord(value: unknown, slots: readonly SlotSpec[], resol
   }
 
   for (const slot of slots) {
-    const v = record[slot.name];
-    if (v === undefined) {
+    const fieldValue = record[slot.name];
+    if (fieldValue === undefined) {
       if (!slot.optional) issues.push({ field: slot.name, message: 'required field missing' });
       continue;
     }
-    issues.push(...checkSlot(slot, v, resolve));
+    issues.push(...checkSlot(slot, fieldValue, resolve));
   }
   return issues;
 }
@@ -241,15 +266,17 @@ export function validateRecord(value: unknown, slots: readonly SlotSpec[], resol
 export function jsonSchemaOf(slots: readonly SlotSpec[], resolve?: SlotResolver, expanding: ReadonlySet<string> = new Set()): Record<string, unknown> {
   return {
     type: 'object',
-    properties: Object.fromEntries(slots.map(s => [s.name, slotJsonSchema(s.spec, resolve, expanding)])),
-    required: slots.filter(s => !s.optional).map(s => s.name),
+    properties: Object.fromEntries(slots.map(slot => [slot.name, slotJsonSchema(slot.spec, resolve, expanding)])),
+    required: slots.filter(slot => !slot.optional).map(slot => slot.name),
     additionalProperties: false,
   };
 }
 
 function slotJsonSchema(spec: SlotTypeSpec, resolve: SlotResolver | undefined, expanding: ReadonlySet<string>): Record<string, unknown> {
   const nested = (ref: string): Record<string, unknown> => {
-    const slots = expanding.has(ref) ? null : resolve?.(ref);
+    const scalar = scalarOf(ref, resolve);
+    if (scalar) return slotJsonSchema(scalar, resolve, expanding);
+    const slots = expanding.has(ref) ? null : slotsOf(ref, resolve);
     return slots ? jsonSchemaOf(slots, resolve, new Set([...expanding, ref])) : { type: 'object' };
   };
   switch (spec.kind) {
@@ -257,7 +284,7 @@ function slotJsonSchema(spec: SlotTypeSpec, resolve: SlotResolver | undefined, e
       const words = [spec.minWords !== undefined && `≥${spec.minWords}`, spec.maxWords !== undefined && `≤${spec.maxWords}`].filter(Boolean);
       return {
         type: 'string',
-        ...(spec.regex ? { pattern: spec.regex.source } : {}),
+        ...(spec.regex ? { pattern: spec.regex } : {}),
         ...(words.length ? { description: `${words.join(', ')} words` } : {}),
       };
     }
@@ -271,17 +298,17 @@ function slotJsonSchema(spec: SlotTypeSpec, resolve: SlotResolver | undefined, e
 
 /** Render issues as one actionable multi-line message (one line per issue). */
 export function formatIssues(issues: SchemaIssue[]): string {
-  return issues.map(i => `${i.field}: ${i.message}`).join('\n');
+  return issues.map(issue => `${issue.field}: ${issue.message}`).join('\n');
 }
 
 /** The bodies of a template and of every template its slots reach, each once, depth first. */
 export function templateClosure(name: string, templates: readonly { name: string; body: string }[], seen = new Set<string>()): string[] {
-  const template = templates.find(t => t.name === name);
+  const template = templates.find(candidate => candidate.name === name);
   if (!template || seen.has(name)) return [];
   seen.add(name);
   const parsed = parseTemplate(template.body);
-  const nested = (parsed?.slots ?? []).flatMap(s => {
-    const spec = parseTypeSpec(s.rawType);
+  const nested = (parsed?.slots ?? []).flatMap(slot => {
+    const spec = parseTypeSpec(slot.rawType);
     return spec.kind === 'shape' || spec.kind === 'list' ? templateClosure(spec.ref, templates, seen) : [];
   });
   return [template.body, ...nested];
@@ -294,7 +321,9 @@ export function templateClosure(name: string, templates: readonly { name: string
  */
 export function jsonExample(slots: readonly SlotSpec[], resolve: SlotResolver, seen: ReadonlySet<string> = new Set()): unknown {
   const nested = (ref: string): unknown => {
-    const inner = seen.has(ref) ? null : resolve(ref);
+    const scalar = scalarOf(ref, resolve);
+    if (scalar) return value(scalar);
+    const inner = seen.has(ref) ? null : slotsOf(ref, resolve);
     return inner ? jsonExample(inner, resolve, new Set([...seen, ref])) : {};
   };
   const value = (spec: SlotTypeSpec): unknown => {
@@ -307,5 +336,5 @@ export function jsonExample(slots: readonly SlotSpec[], resolve: SlotResolver, s
       case 'any': return null;
     }
   };
-  return Object.fromEntries(slots.map(s => [s.name, value(s.spec)]));
+  return Object.fromEntries(slots.map(slot => [slot.name, value(slot.spec)]));
 }

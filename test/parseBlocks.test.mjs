@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { strict as assert } from 'assert';
+import { strict as assert } from 'node:assert';
 import { parseBlocks } from '../dist/src/parseBlocks.js';
 
 // --- 1. Single PROCEDURE block ---
@@ -53,23 +53,23 @@ import { parseBlocks } from '../dist/src/parseBlocks.js';
   console.log('3. POLICY ok');
 }
 
-// --- 4. PLAYBOOK block ---
+// --- 4. SKILL block ---
 {
-  const src = `PLAYBOOK draw-architecture:
-  WHEN asked to design the architecture
+  const src = `SKILL draw-architecture AS architect:
+  MANDATE draw the architecture
   DO   confirm the scope
 `;
   const r = parseBlocks(src);
   assert.equal(r.errors.length, 0, '4: no errors');
-  assert.equal(r.blocks[0].key, 'PLAYBOOK');
+  assert.equal(r.blocks[0].key, 'SKILL');
   assert.equal(r.blocks[0].name, 'draw-architecture');
-  console.log('4. PLAYBOOK ok');
+  console.log('4. SKILL ok');
 }
 
 // --- 5. ROLE block ---
 {
   const src = `ROLE architect:
-  EXPERTISE plantuml system-design
+  EXPERTISE plantuml, system-design
   ALWAYS    model the system as nodes and labelled edges
 `;
   const r = parseBlocks(src);
@@ -110,7 +110,7 @@ PROCEDURE draw-component-diagram:
   DO label every edge
 `;
   const r = parseBlocks(src);
-  assert.equal(r.errors.length, 0, '7: no errors, got: ' + JSON.stringify(r.errors));
+  assert.equal(r.errors.length, 0, `7: no errors, got: ${JSON.stringify(r.errors)}`);
   assert.equal(r.blocks.length, 2, '7: two top-level blocks');
 
   const agent = r.blocks[0];
@@ -263,18 +263,18 @@ PROCEDURE foo:
 {
   const src = `EXPORT POLICY ctx-eng:
   ABOUT context-engineering rules for multi-agent work
-  TAGS  #multi-agent #orchestration
+  APPLIES  #multi-agent, #orchestration
   APPLIES universal
   ALWAYS engineer the informational environment
 `;
   const r = parseBlocks(src);
-  assert.equal(r.errors.length, 0, '15: no errors, got: ' + JSON.stringify(r.errors));
+  assert.equal(r.errors.length, 0, `15: no errors, got: ${JSON.stringify(r.errors)}`);
   assert.equal(r.blocks.length, 1, '15: one top-level block');
   const b = r.blocks[0];
   assert.equal(b.key, 'POLICY', '15: modifier unwrapped to inner KIND');
   assert.equal(b.name, 'ctx-eng', '15: inner name extracted');
   assert.equal(b.exported, true, '15: block flagged exported');
-  // ABOUT/TAGS/APPLIES accepted as children with no error (metadata is out of
+  // ABOUT/APPLIES accepted as children with no error (metadata is out of
   // scope for parsing — they must simply nest cleanly).
   const aboutChild = b.children.find(c => c.type === 'line' && c.keyword === 'ABOUT');
   assert.ok(aboutChild, '15: ABOUT accepted as a child line');
@@ -303,7 +303,7 @@ PROCEDURE foo:
   const r = parseBlocks(src);
   assert.ok(
     r.errors.some(e => /EXPORT names an unknown block KIND "WIDGET"/.test(e.message)),
-    '17: unknown inner KIND reported, got: ' + JSON.stringify(r.errors),
+    `17: unknown inner KIND reported, got: ${JSON.stringify(r.errors)}`,
   );
   console.log('17. EXPORT unknown KIND error ok');
 }
@@ -316,7 +316,7 @@ PROCEDURE foo:
   const r = parseBlocks(src);
   assert.ok(
     r.errors.some(e => /EXPORT requires a block KIND before the name/.test(e.message)),
-    '18: missing KIND reported, got: ' + JSON.stringify(r.errors),
+    `18: missing KIND reported, got: ${JSON.stringify(r.errors)}`,
   );
   console.log('18. EXPORT missing KIND error ok');
 }
@@ -329,10 +329,10 @@ PROCEDURE foo:
   const r = parseBlocks(src);
   assert.ok(
     r.errors.some(e => /EXPORT POLICY requires a name/.test(e.message)),
-    '19: missing name reported, got: ' + JSON.stringify(r.errors),
+    `19: missing name reported, got: ${JSON.stringify(r.errors)}`,
   );
   // Exactly one diagnostic — the generic "requires a name" check must not pile on.
-  assert.equal(r.errors.length, 1, '19: single diagnostic, got: ' + JSON.stringify(r.errors));
+  assert.equal(r.errors.length, 1, `19: single diagnostic, got: ${JSON.stringify(r.errors)}`);
   console.log('19. EXPORT missing name error ok');
 }
 
@@ -345,7 +345,7 @@ PROCEDURE foo:
   const r = parseBlocks(src);
   assert.ok(
     r.errors.some(e => /EXPORT is only allowed on a top-level block/.test(e.message)),
-    '20: non-top-level EXPORT reported, got: ' + JSON.stringify(r.errors),
+    `20: non-top-level EXPORT reported, got: ${JSON.stringify(r.errors)}`,
   );
   // Recovery: the inner block still parses (as a private nested POLICY).
   const agent = r.blocks[0];

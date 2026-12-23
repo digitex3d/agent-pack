@@ -13,19 +13,31 @@
  * one `# error:` line carrying the command that fixes it. `check` answers on its
  * first line, `open` (exit 0) or `closed` (exit 1, or 2 on a usage or config error).
  */
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
-import { dirname, join, basename, resolve } from 'path';
-import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'child_process';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import type { ApDocument } from '../apdoc/document.js';
 import type { ApBlock } from '../apdoc/block.js';
-import type { ApRef, ApNode, ApWhenNode, ApRunNode, ApDirectiveNode } from '../apdoc/types.js';
-import { KIND_STRATEGIES, type AgentBlock, type TeamBlock, type StoreBlock, type VarBlock } from '../apdoc/blocks.js';
+import type { ApBlockData, ApRef, ApWhenNode, ApRunNode, ApDirectiveNode } from '../apdoc/types.js';
+import {
+  addressOf, agentStores, allBlocks, blockWithId, blocksOfKind, lensInOf, lensOutOf, mandateOf, membersOf, readCompiled, resolveRef, rolesOf, rootBlock,
+  sharedOf, teamOf, teamsOf, templateNamed, variableScope, variableType, type CompiledDocument,
+} from './compiled.js';
+import { slotResolver, slotsOf } from './compiled.js';
+import { KIND_STRATEGIES } from '../apdoc/blocks.js';
 import { mdEnv, renderPreamble, renderEntry, renderMd } from '../../adapters/md/index.js';
-import type { MdEnv } from '../../adapters/md/toolkit.js';
-import { FORMULAS, fill, type QuizQuestion } from '../formulas.js';
-import { DISTILLED_DIR, FLOWS_DIR, flowScriptStem, projectRootOf, projectStoreDir } from './paths.js';
-import { type ApxVerb } from './verbs.js';
-import { openTable, runTable, upsertBy } from './tabeli.js';
+import { renderNodes, type MdEnv } from '../../adapters/md/toolkit.js';
+import { FORMULAS, fill } from '../formulas.js';
+import { FLOWS_DIR, flowScriptStem, projectRootOf } from './paths.js';
+import { Session, harnessSession } from './session.js';
+import { CALL_TEMPLATE, callFraming } from './call.js';
+import { Intro } from './intro.js';
+import { Quiz } from './quiz.js';
+import { ARGUMENT, DASHBOARD_EXEMPT, DATA_FLAGS, HELP_FLAGS, JSON_FLAG, isOneOf, type ApxVerb } from './verbs.js';
+import { Dashboard, callTextOf, triggerTitle, type CallText } from './dashboard.js';
+import type { ApDashboard, ApReminder } from '../dashboard.js';
+import { triggerKeys } from '../apdoc/nodes.js';
+import type { ReceivedEnvelope } from './call.js';
 import { openSessionVars, type SessionVars, type CheckRecord, type ExecutorRecord } from './sessionVars.js';
 import { checkedKeyword, roundLine, roundOf, stateOf, type ApCheckSpec } from '../check.js';
 import { PROGRAM, WRITE_PROGRAM, executorKey, programDir, programFolders, type ApExecutorSpec } from '../executor.js';
@@ -33,42 +45,74 @@ import { resolveJudge } from '../judge/builtins.js';
 import type { JudgePlugin } from '../judge/types.js';
 import { refName } from '../../adapters/md/phrases.js';
 import { CREDIT } from '../credits.js';
-import { validateRecord, slotSpecsOf, formatIssues, jsonExample } from '../shapeSchema.js';
+import { validateRecord, formatIssues, jsonExample } from '../shapeSchema.js';
 import { BLOCK_ID_RE, addressName, sha256Hex } from '../apdoc/ids.js';
+import { announceIdentity } from '../../adapters/acp/events.js';
+import { listingOf, uniqueRefs } from './listing.js';
+import type { DriverEntry } from '../storeDrivers/registry.js';
+import { installRecorded } from './stores.js';
 import { constantOf, readsOf } from '../vars.js';
+import { servicesOf, serviceOf } from './services/registry.js';
+import { waitFor, OLD_DELEGATE_KIND } from './services/delegate.js';
+import { EXIT, NODE, countOf, emptyVariable, notCompiled, reasonOf, type NamedValue } from './service.js';
+import { ContractWork } from './contractWork.js';
+import { globRegExp } from '../services/glob.js';
+import { JSON_INDENT } from '../services/fs.js';
+import { BLOCK_KIND } from '../blockLookup.js';
+import { SLOT_KIND } from '../apdoc/types.js';
 
 /** The exit of an UNTIL*'s answer at its round limit: the loop ends (src/check.ts roundLine). */
 const ROUND_LIMIT = 7;
 
-/** What an empty variable is told — the caller says what follows from it. */
-const emptyVariable = (name: string): string => `\`${name}\` is empty — nothing is stored in it in this session`;
+/** What the apx says, by area (src/config/formulas.json). */
+const WORDS = FORMULAS.apx;
+
+/** The indent `get <id> json` prints a block with: one space, denser than a file's (JSON_INDENT). */
+const BLOCK_JSON_INDENT = 1;
+
+/** Where an executor's contract was written (`ApExecutorSpec.site`). */
+const SITE = { procedure: 'procedure' } as const;
+
+/** What a `check` answers on its first line. */
+const OUTCOME = { open: 'open', closed: 'closed' } as const;
+
+
+/** The fields `ls` filters on. */
+const FILTER_KEY = { kind: 'kind', tag: 'tag', name: 'name', about: 'about' } as const;
 
 /** Build provenance sealed next to the document. */
 export interface ApxBuild {
   builtAt: string;
   agentPackVersion: string;
   hash: string;
-  /** The tabeli engine of the agent-pack that wrote the apx — absent in an apx written before it shipped one. */
-  tabeli?: string;
   /** What `check` needs at run time, from the `checks` config key — absent: no judge was configured. */
   checks?: ApxChecks;
+  /** How long `wait` waits at most when a WAIT names no MAX — the `wait.max` config key; absent: the default. */
+  waitMax?: string;
+  /** How many zones a MARK binds at most when its line names no MAX — the `mark.max` config key; absent: the default. */
+  markMax?: number;
+  /** The store drivers of the config, to import again — absent: only the shipped ones (src/storeDrivers/registry.ts). */
+  drivers?: DriverEntry[];
 }
 
 /**
  * The `checks` config as an apx records it: the judge by name (a built-in one,
- * loaded from the engine itself — judge/builtins.ts), the threshold, the round
- * limit, and the model the judge lock pins for that judge, when it pins one.
+ * loaded from the engine itself — judge/builtins.ts), the threshold, and the
+ * model the judge lock pins for that judge, when it pins one. A loop's round
+ * limit is its own, on its head (`MAX <n>`), kept in its check spec.
  * The judge's key is never recorded: the judge reads it at run time.
  */
 export interface ApxChecks {
   adapter: string;
   threshold: number;
-  rounds: number;
   model?: string;
 }
 
 /** Kinds in reading order: who you are, your team, then the md chapter order. */
-const KIND_ORDER = [...new Set(['agent', 'team', ...KIND_STRATEGIES.map(s => s.kind)])];
+const KIND_ORDER = [...new Set(['agent', 'team', ...KIND_STRATEGIES.map(strategy => strategy.kind)])];
+
+/** A dimension write's optional refs — the files its answer also depends on. */
+
 
 const HELP: [string, string][] = [
   ['start', 'the entry point: who you are and a short quiz — run it once, at the start'],
@@ -82,19 +126,21 @@ const HELP: [string, string][] = [
   ['find <text>', 'the blocks containing the text, with the matching lines'],
   ['md', 'the whole prompt at once'],
   ['flow <flw-id>', 'how to run a flow: by the harness, from its compiled script — or its steps, to carry out in order'],
-  ['input <exe-id>', 'what a delegate or a program receives: the JSON of the variables and constants it reads'],
-  ['answer <exe-id> - [--into <var>]', "store a delegate's answer (on stdin): checked against its contract, kept in its INTO variable"],
   ['run <exe-id> [in-json] [--into <var>]', 'run a program: its tests when it is new, then the program on its input — its answer back, or kept in <var>'],
   ['check <cnd-id>', 'a checked condition (IF!, IF!!, UNTIL!, UNTIL!!), put to the judge on this session\'s variables: open or closed'],
+  ['contract mark|start|get|within|merge|land|list …', 'the contracts a flow\'s MARKs bind: mark a zone, start a MARK\'s with --by <agent>, read one, merge and land after a conflict'],
+  ['wait <dlg-id | mrk-id | var> … [--max <duration>] [--now] | all', 'take back what a flow started in the background: each one delivered, blocked or ended — or the limit reached; then each one\'s state. --now: at once, the limit counted from each one\'s start'],
+  ['guard <path> [--agent <name>] [--subagent] [--after]', 'whether a write stays within the perimeter of the work in progress in this session: exit 0, or 3 with why — what the harness hook asks before each write (--after: after it, for a contract\'s copy)'],
   ['version', 'agent, build date, agent-pack version, hash, block count'],
-  ['<store> <verb> …', 'read or write a store (tabeli verbs: q a s …)'],
-  ['help', 'this list'],
 ];
 
-const FILTER_RE = /^(kind|tag|name|about)(=|~)(.+)$/;
+/** Whether some of `globs` admits every file `glob` does — by its folders before the first wildcard (`src/actors/**` under `src/**`). */
+function coversGlob(globs: string[], glob: string): boolean {
+  const prefix = glob.split('/').filter((part, index, all) => !/[*?[{]/.test(part) && all.slice(0, index).every(previous => !/[*?[{]/.test(previous))).join('/');
+  return globs.some(candidate => globRegExp(candidate).test(glob) || (prefix !== '' && globRegExp(candidate).test(`${prefix}/x`)));
+}
 
-/** A session id as it may name a folder: no separator, never `.` or `..`. */
-const SESSION_ID_RE = /^(?!\.+$)[A-Za-z0-9._-]+$/;
+const FILTER_RE = /^(kind|tag|name|about)(=|~)(.+)$/;
 
 /** A program's manifest (`distilled/<dst-id>/manifest.json`) — written by the agent, `tested` by the apx. */
 interface ProgramManifest {
@@ -106,26 +152,43 @@ interface ProgramManifest {
   tested?: string;
 }
 
+
+
+
+/** What `check` answers on its first line. */
+type Outcome = typeof OUTCOME[keyof typeof OUTCOME];
+
+/** A program's files: its folder, its manifest and its script. */
+interface ProgramFiles { directory: string; manifest: ProgramManifest; script: string }
+
 /** One case of a program's `tests.json`: an input and its expected output, or the refusal it must give. */
 type ProgramTest = { why: string; input: unknown } & ({ output: unknown } | { exit: number });
 
+/** How a program run on one input ended: its stdout, a refusal (exit ≠ 0), a timeout, or a failure to start. */
+type ProgramRun = { out: string } | { refused: string } | { timeout: true } | { error: string };
+
 /** Two JSON texts or values that mean the same value, key order aside. */
 function sameJson(text: string, expected: unknown): boolean {
-  const canon = (v: unknown): unknown => Array.isArray(v) ? v.map(canon)
-    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as object).sort(([a], [b]) => a < b ? -1 : 1).map(([k, x]) => [k, canon(x)])) : v;
+  const canon = (value: unknown): unknown => Array.isArray(value) ? value.map(canon)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value as object).sort(([leftKey], [rightKey]) => leftKey < rightKey ? -1 : 1).map(([key, child]) => [key, canon(child)])) : value;
   try { return JSON.stringify(canon(JSON.parse(text))) === JSON.stringify(canon(expected)); } catch { return false; }
+}
+
+/** Why a program's run fails one of its tests — null when it passes. */
+function testFailure(test: ProgramTest, ran: ProgramRun): string | null {
+  if ('exit' in test) return 'refused' in ran ? null : `it should refuse (exit ${test.exit})`;
+  if ('out' in ran) return sameJson(ran.out, test.output) ? null : `it answered ${ran.out.trim()}`;
+  return `it gave no answer (${'refused' in ran ? ran.refused : 'timeout' in ran ? 'timeout' : ran.error})`;
 }
 
 /** Why a script failed, from its stderr: the last lines that say something — stack frames, carets and runtime banners left out. */
 function stderrCause(stderr: string): string {
   return stderr.split(/\r?\n/)
-    .filter(l => l.trim() && !/^\s+at\s/.test(l) && !/^\s*\^+\s*$/.test(l) && !/^Node\.js v\d/.test(l))
+    .filter(line => line.trim() && !/^\s+at\s/.test(line) && !/^\s*\^+\s*$/.test(line) && !/^Node\.js v\d/.test(line))
     .slice(-3)
-    .map(l => l.trim())
+    .map(line => line.trim())
     .join(' | ');
 }
-const ANSWER_RE = /^(\d+)=(.*)$/;
-
 /**
  * When to read on demand, and when not to: a definition this small is printed
  * whole by `start` — no quiz, no `get` — because reading it costs less than
@@ -141,17 +204,37 @@ export interface ApxBudget {
 }
 export const APX_BUDGET: ApxBudget = { whole: 12000, block: 600 };
 
+/** Whether an executable is an `.apx` file Node runs — else an executable `bundle --executable` compiled, run as it is. */
+const isApx = (exe: string): boolean => exe.endsWith('.apx');
+
+/** The command that runs an executable of the engine, as every answer prints it. */
+const runCommand = (exe: string): string => isApx(exe) ? `node ${exe}` : exe;
+
 export class ApxEngine {
   /** The command prefix every printed command starts with. */
-  private readonly cmd: string;
+  readonly cmd: string;
+  /** The project root this apx lives in. */
+  get projectRoot(): string { return resolve(projectRootOf(this.exe)); }
   /** The md environment with references in the apx form. */
   private readonly env: MdEnv;
-  private readonly root: AgentBlock;
+  /** The document's root: an agent, or a unit — a team, the main. */
+  readonly root: ApBlockData;
+  /** The root as its class: its text and its logic. */
+  private readonly rootView: ApBlock;
+  /** The root when it is an agent — a unit has no role, mandate or team of its own. */
+  private readonly agent: ApBlockData | null;
+  /** Each block of the document as its class, by id — the bridge from its data to its text and its logic. */
   private readonly byId = new Map<string, ApBlock>();
+
+  /** A block of the document as its class: what its text and its logic are asked of. */
+  view(block: ApBlockData): ApBlock {
+    return this.byId.get(block.id) as ApBlock;
+  }
+
   /** Every verb, by name — the table APX_VERBS lists. */
   private readonly verbs: Record<ApxVerb, (args: string[]) => number | Promise<number>> = {
-    start: args => this.start(args),
-    scope: () => this.scope(),
+    start: args => { this.announce(); return this.start(args); },
+    scope: () => { this.announce(); return this.scope(); },
     ls: args => this.ls(args),
     get: args => this.get(args),
     set: args => this.set(args),
@@ -160,77 +243,140 @@ export class ApxEngine {
     md: () => this.print(renderMd(this.doc)),
     flow: args => this.flow(args),
     run: args => this.runProgram(args),
-    input: args => this.input(args),
-    answer: args => this.answer(args),
     check: args => this.check(args),
+    contract: args => this.contracts.serve(args),
+    wait: args => waitFor(this, args),
+    guard: args => this.contracts.guard(args),
     version: () => this.version(),
     help: () => this.help(),
   };
 
+  /** The contracts: their verbs, the guard, and their own steps for the `delegate` service and `wait` (src/apx/contractWork.ts). */
+  readonly contracts: ContractWork = new ContractWork(this);
+
   constructor(
-    private readonly doc: ApDocument,
-    private readonly build: ApxBuild,
+    readonly doc: ApDocument,
+    readonly build: ApxBuild,
     /** The path the harness invoked this file by — printed commands reuse it. */
-    private readonly exe: string,
+    readonly exe: string,
     private readonly write: (line: string) => void,
     private readonly budget: ApxBudget = APX_BUDGET,
     /** The judge a check asks, by the name the apx records — a built-in one. */
     private readonly judgeNamed: (name: string) => JudgePlugin = name => resolveJudge(name),
+    /** In a unit's apx — the main's or a team's — the agent it runs: every command names it after the unit; null in an agent's own apx. */
+    private readonly inUnit: string | null = null,
+    /** The compiled document's JSON, its data read through src/apx/compiled.ts — the document's own when none is given. */
+    readonly compiled: CompiledDocument = readCompiled(doc.asJson()),
   ) {
-    this.cmd = `node ${exe}`;
-    this.env = mdEnv(doc, id => ` [${this.cmd} get ${id}]`, agent => (!agent || agent === doc.root()?.name ? this.cmd : this.sibling(agent)));
-    this.root = doc.root() as AgentBlock;
+    this.cmd = inUnit === null ? runCommand(exe) : `${runCommand(exe)} ${inUnit}`;
+    this.root = rootBlock(compiled) as ApBlockData;
+    this.env = mdEnv(doc, id => ` [${this.cmd} get ${id}]`, agent => (!agent || agent === this.root.name ? this.cmd : this.sibling(agent)));
+    this.agent = this.root.kind === BLOCK_KIND.agent ? this.root : null;
     for (const block of doc.all()) this.byId.set(block.id, block);
+    this.rootView = this.view(this.root);
   }
 
-  /** Dispatch one invocation: a verb, or a store name and a tabeli verb. No verb = start. `check` answers asynchronously. */
+  /** Whether the config's store drivers were installed in this run. */
+  private driversInstalled = false;
+
+  /**
+   * Whether this call's answer goes without the dashboard. Read from the verb
+   * table and the data flags (verbs.ts) as the call is dispatched; set where
+   * the answer prints in the two cases only the printing knows: the quiz
+   * `start` asks, a variable's value.
+   */
+  private exempt = false;
+
+  /** Whether this call is a `start`: the agent reads its definition again, so no block counts as shown lately. */
+  private restarted = false;
+
+  /** What this call's answer printed whole — block ids, and the keys of the triggers it printed alone: its dashboard never offers them again. */
+  private readonly printed = new Set<string>();
+
+  /** Dispatch one invocation: a verb of the engine, or a served kind and its operation (`<kind> <op> [<id>] …`). No verb = start. `check` answers asynchronously. */
   run(argv: string[]): number | Promise<number> {
+    // The config's own store drivers are installed before anything renders: a store they keep reads as usable in `get` and `md` too.
+    if (this.build.drivers?.length && !this.driversInstalled) {
+      this.driversInstalled = true;
+      return installRecorded(this).then(() => this.run(argv));
+    }
     const [verb = 'start', ...args] = argv;
-    if (verb === '-h' || verb === '--help') return this.help();
+    this.exempt = isOneOf(DASHBOARD_EXEMPT, verb) || args.some(arg => DATA_FLAGS.includes(arg));
+    if (isOneOf(HELP_FLAGS, verb)) return this.help();
     if (Object.hasOwn(this.verbs, verb)) return this.verbs[verb as ApxVerb](args);
-    const store = this.stores().find(s => s.name === verb);
-    if (store) return this.storeVerb(store, args);
-    return this.fail(2, `unknown verb '${verb}' — the verbs: ${this.cmd} help`);
+    const service = serviceOf(verb, this.compiled);
+    if (service) return service.serve(this, args[0], args.slice(1));
+    if (verb === OLD_DELEGATE_KIND) return this.fail(2, this.phrase(WORDS.dispatch.renamed, { verb, args: args.join(' ') }).trimEnd());
+    return this.refuse(2, WORDS.dispatch.unknownVerb, { verb });
+  }
+
+  /**
+   * After the answer, the dashboard: the blocks the agent is likeliest to
+   * forget for its next step — when the call carries an envelope and the
+   * document was compiled with a dashboard. The session counts the call
+   * (`start` clears what was shown), the dashboard prints unless the command
+   * is exempt, and the session records the blocks it showed. Their keys, in
+   * the order printed — none when it showed nothing.
+   */
+  remind(envelope: ReceivedEnvelope | null): string[] {
+    const compiled = this.compiled.meta.dashboard;
+    const call = callTextOf(envelope);
+    // A `start` clears what was shown, envelope or not: the agent reads its definition again.
+    if (!compiled || (!call && !this.restarted)) return [];
+    try {
+      return this.reminded(compiled, call);
+    } catch {
+      // The dashboard never fails a call: one it cannot compute — an index it cannot read — is not shown.
+      return [];
+    }
+  }
+
+  /** The session's part, then the dashboard's: what `remind` shows, and records. */
+  private reminded(compiled: ApDashboard, call: CallText | null): string[] {
+    const session = Session.open(this.projectRoot, this.compiled.meta.sessionEnv, this.root.name);
+    if (this.restarted) session.clear();
+    if (call === null) {
+      session.showed([], compiled.settings.recall);
+      return [];
+    }
+    session.count();
+    const dashboard = this.exempt ? null : Dashboard.of(compiled, this, this.cmd, this.printed);
+    const reminded = dashboard ? dashboard.show(call, key => session.ago(key)) : null;
+    for (const line of reminded?.lines ?? []) this.out(line);
+    const shown = reminded?.shown ?? [];
+    session.showed(shown, compiled.settings.recall);
+    return shown;
   }
 
   // ------------------------------------------------------------------ verbs
 
+  /** Who this apx is, told to the chat it runs in, if any — what `start` and `scope` serve. */
+  private announce(): void {
+    announceIdentity(this.root.name, this.root.kind);
+  }
+
   private start(args: string[]): number {
-    this.out(this.headLine(this.root));
+    this.restarted = true;
+    this.out(this.rootView.heading);
     const whole = renderMd(this.doc);
     if (whole.length <= this.budget.whole) {
-      this.out(`# your whole definition — small enough to read at once; still served here: ${this.cmd} help`);
-      return this.print(whole);
+      for (const block of allBlocks(this.compiled)) this.printed.add(block.id);
+      this.say(WORDS.start.whole);
+      return this.introduceCall(this.print(whole));
     }
     const quiz = this.quiz();
-    if (quiz.length === 0) return this.opening();
+    if (quiz.size === 0) return this.introduceCall(this.opening());
     if (args.length === 0) {
-      const form = quiz.map((q, i) => `${i + 1}=<${letters(q.options).join('|')}>`).join(' ');
-      this.out(`# quiz — answer with: ${this.cmd} start ${form}`);
-      this.out(`# '?' = don't know: it costs nothing and gets you that kind's introduction. a guess costs you a wrong prompt.`);
-      quiz.forEach((q, i) => {
-        this.out(`${i + 1}. [${q.kind}] ${q.ask}`);
-        this.out(`   ${q.options.map((o, j) => `${letters(q.options)[j]}) ${o}`).join('   ')}`);
-      });
+      // The answers come with the next call: the dashboard follows them, never the questions.
+      this.exempt = true;
+      for (const line of quiz.asked()) this.out(line);
       return 0;
     }
-    const given = new Map<number, string>();
-    for (const arg of args) {
-      const m = ANSWER_RE.exec(arg);
-      const n = m ? Number(m[1]) : 0;
-      if (!m || n < 1 || n > quiz.length) {
-        return this.fail(2, `bad answer '${arg}': expected <n>=<letter> with n in 1..${quiz.length} — the quiz: ${this.cmd} start`);
-      }
-      given.set(n, m[2].trim().toLowerCase());
-    }
-    const missed = [...new Set(quiz.filter((q, i) => given.get(i + 1) !== q.right).map(q => q.kind))];
-    if (missed.length === 0) {
-      this.out(`# all ${quiz.length} correct — your scope:`);
-    } else {
-      this.out(`# missed: ${missed.join(', ')} — read how each works, then your scope:`);
-      const intros = this.doc.mdSource?.intros ?? {};
-      for (const kind of missed) this.print(`\n## ${kind}\n\n${intros[kind] ?? ''}\n`);
-    }
+    const given = quiz.answers(args);
+    if ('bad' in given) return this.refuse(2, WORDS.start.badAnswer, { arg: given.bad, count: quiz.size });
+    const graded = quiz.graded(given);
+    this.out(graded.line);
+    for (const intro of graded.missed) this.print(intro.printed);
     return this.opening();
   }
 
@@ -238,9 +384,10 @@ export class ApxEngine {
   private opening(): number {
     this.scope();
     const opened = this.opened();
-    this.out(`\n# opened for you — the rest, when a step needs it: ${this.cmd} get <id>`);
+    this.say(WORDS.start.opened);
     this.print(this.text(this.root));
     for (const block of opened) this.print(`\n${this.text(block)}`);
+    for (const block of [this.root, ...opened]) this.printed.add(block.id);
     return 0;
   }
 
@@ -249,115 +396,167 @@ export class ApxEngine {
    * its requests and answers take (and those they nest), and every block small
    * enough that reading it costs less than the call to fetch it.
    */
-  private opened(): ApBlock[] {
-    const always = new Set<ApBlock>();
-    const add = (b: ApBlock | null | undefined) => {
-      if (!b || always.has(b)) return;
-      always.add(b);
-      if (b.kind === 'template') for (const r of uniqueRefs(b.toJSON())) add(this.doc.resolve(r));
+  private opened(): ApBlockData[] {
+    const always = new Set<string>();
+    const add = (block: ApBlockData | null) => {
+      if (!block || always.has(block.id)) return;
+      always.add(block.id);
+      if (block.kind === BLOCK_KIND.template) for (const reference of uniqueRefs(block)) add(resolveRef(this.compiled, reference));
     };
-    if (this.root.role) add(this.doc.resolve(this.root.role));
-    this.doc.byKind('policy').forEach(add);
-    if (this.root.lensIn) add(this.doc.resolve(this.root.lensIn.ref));
-    if (this.root.lensOut) add(this.doc.resolve(this.root.lensOut.ref));
+    for (const role of this.agent ? rolesOf(this.agent) : []) add(resolveRef(this.compiled, role));
+    for (const policy of blocksOfKind(this.compiled, BLOCK_KIND.policy)) add(policy);
+    const lensIn = lensInOf(this.root);
+    if (lensIn) add(resolveRef(this.compiled, lensIn.ref));
+    const lensOut = this.agent ? lensOutOf(this.agent) : null;
+    if (lensOut) add(resolveRef(this.compiled, lensOut.ref));
     // A variable is runtime state, served by `get <name>` — never opened.
-    return this.doc.all().filter(b => b !== this.root && b.kind !== 'var' && (always.has(b) || this.text(b).length <= this.budget.block));
+    const blocks = allBlocks(this.compiled);
+    return blocks.filter(block => block.id !== this.root.id && block.kind !== BLOCK_KIND.variable && (always.has(block.id) || this.text(block).length <= this.budget.block));
   }
 
   private scope(): number {
     const root = this.root;
-    this.out(this.headLine(root));
+    this.out(this.rootView.heading);
     this.out(`you:  ${this.label(root)}  — your definition, complete`);
-    if (root.mandate) this.out(`mandate: ${root.mandate}`);
-    const owns = this.doc.owns();
-    if (owns) this.out(`perimeter: you write only ${owns} — read whatever you need`);
-    const role = root.role ? this.doc.resolve(root.role) : null;
-    if (role) this.out(`role: ${this.label(role)}`);
-    const team = this.doc.byKind('team')[0] as TeamBlock | undefined;
-    if (team) {
-      this.out(`team: ${this.label(team)}${team.about ? `  — ${team.about}` : ''}`);
-      for (const r of team.routing ?? []) this.out(`  WHEN ${r.when}  -> ${this.refLabel(r.run)}`);
-    }
-    const policies = this.doc.byKind('policy');
+    const mandate = this.agent ? mandateOf(this.agent) : null;
+    if (mandate) this.out(`mandate: ${mandate}`);
+    this.scopePerimeter();
+    const roleReferences = this.agent ? rolesOf(this.agent) : [];
+    const resolvedRoles = roleReferences.map(reference => resolveRef(this.compiled, reference));
+    const roles = resolvedRoles.filter((block): block is ApBlockData => block !== null);
+    for (const role of roles) this.out(`role: ${this.inScope(role)}`);
+    // Its team, by reference: the team's block — its members, its routing — is the team's own document's.
+    const team = this.agent ? teamOf(this.agent) : null;
+    if (team) this.out(`team: ${this.refLabel(team)}`);
+    const policies = blocksOfKind(this.compiled, BLOCK_KIND.policy);
     if (policies.length > 0) {
       this.out('respect:');
-      for (const p of policies) this.out(`  ${this.label(p)}${p.about ? `  — ${p.about}` : ''}`);
+      for (const policy of policies) this.out(`  ${this.inScope(policy)}`);
     }
-    // Every WHEN and hook of the agent and of its role: what it does, and when.
-    const own = [root, ...(role ? [role] : [])].flatMap(b => b.toJSON().body as ApNode[]);
-    const whens = own.filter((n): n is ApWhenNode => n.type === 'when');
-    if (whens.length > 0) {
-      this.out(`when:  — the steps: ${this.cmd} get ${root.id}`);
-      for (const w of whens) {
-        const runs = w.body.filter((c): c is ApRunNode => c.type === 'run').map(c => this.refLabel(c.ref));
-        this.out(`  WHEN ${w.condition}${runs.length ? `  -> ${runs.join(', ')}` : ''}`);
-      }
-    }
-    const memories = own.filter((n): n is ApDirectiveNode => n.type === 'directive' && n.keyword === 'MEM' && (n.force ?? 0) >= 0);
-    if (memories.length > 0) {
-      this.out('remember:');
-      for (const m of memories) this.out(`  ${m.text}${m.shape ? `  — as ${this.refLabel(m.shape.ref)}` : ''}`);
-    }
+    this.scopeBehaviour([root, ...roles]);
     this.out('write to:');
-    const stores = this.stores();
-    if (stores.length === 0) this.out('  (no stores declared)');
-    for (const s of stores) this.out(`  ${this.label(s.block)}  — use: ${this.cmd} ${s.name} <verb> …`);
-    const variables = this.doc.byKind('var');
+    const stores = agentStores(this.compiled);
+    if (stores.length === 0) this.say(WORDS.scope.noStores);
+    for (const store of stores) this.out(`  ${this.inScope(store)}`);
+    const dimensions = blocksOfKind(this.compiled, BLOCK_KIND.dimension);
+    if (dimensions.length > 0) {
+      this.say(WORDS.scope.dimensions);
+      for (const dimension of dimensions) this.out(`  ${this.inScope(dimension)}`);
+    }
+    const variables = blocksOfKind(this.compiled, BLOCK_KIND.variable);
     if (variables.length > 0) {
       this.out(`variables:  — read: ${this.cmd} get <name>, store: ${this.cmd} set <name> -`);
-      for (const v of variables) this.out(`  ${v.name}  — ${v.about}`);
+      for (const variable of variables) this.out(`  ${this.inScope(variable)}`);
     }
-    const checks = Object.entries(this.doc.meta.checks ?? {});
-    if (checks.length > 0) {
-      this.out(`checks:  — a judge decides each: ${this.cmd} check <id>`);
-      for (const [id, c] of checks) this.out(`  ${id}  ${checkedKeyword(c.kind, c.level)}${c.level === 2 ? '  (sealed)' : `  — the question: ${this.cmd} get ${id}`}`);
-    }
-    const executors = Object.entries(this.doc.meta.executors ?? {});
-    if (executors.length > 0) {
-      this.out(`executors:  — a delegate or a program carries each out; its contract: ${this.cmd} get <id>`);
-      for (const [id, e] of executors) {
-        const state = e.program ? (this.programFiles(e.program) ? '  (program ready)' : '  (no program yet)') : '';
-        this.out(`  ${id}  ${FORMULAS.keywords.EXECUTOR.who[executorKey(e.executor)]}${e.by ? ` \`${e.by}\`` : ''}  ${e.site}: ${e.text}${state}`);
-      }
-    }
-    if (root.lensIn) this.out(`requests arrive as: ${this.refLabel(root.lensIn.ref)}`);
-    if (root.lensOut) this.out(`answer as: ${this.refLabel(root.lensOut.ref)}  — your own rules apply in addition to the shape`);
-    const counts = this.groups(this.doc.all()).map(([kind, blocks]) => `${blocks.length} ${kind}`);
+    this.scopeJudgedAndDelegated();
+    const lensIn = lensInOf(root);
+    if (lensIn) this.say(WORDS.scope.requests, { shape: this.refLabel(lensIn.ref) });
+    const lensOut = this.agent ? lensOutOf(this.agent) : null;
+    if (lensOut) this.say(WORDS.scope.answer, { shape: this.refLabel(lensOut.ref) });
+    const groups = this.groups(allBlocks(this.compiled));
+    const counts = groups.map(([kind, blocks]) => `${blocks.length} ${kind}`);
     this.out(`contains: ${counts.join(', ')}  — list them: ${this.cmd} ls`);
     return 0;
   }
 
-  private ls(args: string[]): number {
-    const terms: { key: string; op: string; val: string }[] = [];
-    let count = false;
-    for (const arg of args) {
-      if (arg === 'count') { count = true; continue; }
-      const m = FILTER_RE.exec(arg);
-      if (!m) return this.fail(2, `bad filter '${arg}' — filters look like: ${this.cmd} ls kind=template tag=planning name~idea about~plan`);
-      terms.push({ key: m[1], op: m[2], val: m[3] });
+  /** What the agent may write and read, and the files a judge could not place. */
+  private scopePerimeter(): void {
+    const perimeter = this.doc.perimeter();
+    if (!perimeter) return;
+    this.say(WORDS.scope.perimeter, {
+      writes: perimeter.writes.join(', ') || WORDS.scope.writesNothing,
+      reads: perimeter.reads ? fill(WORDS.scope.readsOnly, { globs: perimeter.reads.join(', ') }) : WORDS.scope.readsAnything,
+    });
+    const uncertain = { ...perimeter.judged?.reads.uncertain, ...perimeter.judged?.writes.uncertain };
+    const entries = Object.entries(uncertain).map(([file, probability]) => fill(WORDS.scope.uncertainEntry, { file, probability: probability.toFixed(2) }));
+    if (entries.length) this.say(WORDS.scope.uncertain, { entries: entries.join(', ') });
+  }
+
+  /** Every WHEN and hook of the agent and of its roles — what it does, and when — and what it must remember. */
+  private scopeBehaviour(blocks: ApBlockData[]): void {
+    const own = blocks.flatMap(block => block.body);
+    const whens = own.filter((node): node is ApWhenNode => node.type === NODE.when);
+    if (whens.length > 0) {
+      this.out(`when:  — the steps: ${this.rootView.opening(this.cmd)}`);
+      for (const when of whens) {
+        const runs = when.body.filter((child): child is ApRunNode => child.type === NODE.run).map(run => this.refLabel(run.ref));
+        this.out(`  WHEN ${when.condition}${runs.length ? `  -> ${runs.join(', ')}` : ''}${when.shape ? `  — as ${this.refLabel(when.shape.ref)}` : ''}`);
+      }
     }
-    const hits = this.doc.all().filter(b => terms.every(t => matches(b, t.key, t.op, t.val)));
+    const memories = own.filter((node): node is ApDirectiveNode => node.type === NODE.directive && node.keyword === 'MEM' && (node.force ?? 0) >= 0);
+    if (memories.length > 0) {
+      this.out('remember:');
+      for (const memory of memories) this.out(`  ${memory.text}${memory.shape ? `  — as ${this.refLabel(memory.shape.ref)}` : ''}`);
+    }
+  }
+
+  /** The checked conditions a judge decides, and the delegates and programs that carry out the agent's contracts. */
+  private scopeJudgedAndDelegated(): void {
+    const checks = Object.entries(this.compiled.meta.checks ?? {});
+    if (checks.length > 0) {
+      this.say(WORDS.scope.checks);
+      for (const [id, check] of checks) this.out(`  ${id}  ${checkedKeyword(check.kind, check.level)}${check.level === 2 ? '  (sealed)' : `  — the question: ${this.cmd} get ${id}`}`);
+    }
+    const executors = Object.entries(this.compiled.meta.executors ?? {});
+    if (executors.length > 0) {
+      this.say(WORDS.scope.executors);
+      for (const [id, executor] of executors) {
+        const state = executor.program ? (this.programFiles(executor.program) ? '  (program ready)' : '  (no program yet)') : '';
+        this.out(`  ${id}  ${FORMULAS.keywords.EXECUTOR.who[executorKey(executor.executor)]}${executor.by ? ` \`${executor.by}\`` : ''}  ${executor.site}: ${executor.text}${state}`);
+      }
+    }
+  }
+
+  private ls(args: string[]): number {
+    const terms: FilterTerm[] = [];
+    let count = false;
+    let json = false;
+    for (const arg of args) {
+      if (arg === ARGUMENT.count) { count = true; continue; }
+      if (arg === JSON_FLAG) { json = true; continue; }
+      const match = FILTER_RE.exec(arg);
+      if (!match) return this.refuse(2, WORDS.ls.badFilter, { arg });
+      terms.push({ key: match[1] as FilterKey, operator: match[2], value: match[3] });
+    }
+    const blocks = allBlocks(this.compiled);
+    const hits = blocks.filter(block => terms.every(term => matches(block, term)));
+    // One model, two renderings: the listing as JSON (the chat's launcher reads it), or as lines.
+    if (json) return this.print(JSON.stringify(listingOf([{ compiled: this.compiled, document: this.doc, holder: this.inUnit ?? '' }], null)));
     for (const [kind, blocks] of this.groups(hits)) {
       this.out(`${kind} (${blocks.length})`);
-      if (!count) for (const b of blocks) this.out(`  ${this.lsLine(b)}`);
+      if (!count) for (const block of blocks) this.out(`  ${this.listed(block)}`);
     }
-    this.out(`# ${hits.length} block${hits.length === 1 ? '' : 's'}${hits.length === 0 && terms.length > 0 ? ' match' : ''}`);
+    this.out(`# ${countOf(hits.length, 'block', 'blocks')}${hits.length === 0 && terms.length > 0 ? ' match' : ''}`);
     return 0;
   }
 
   private get(args: string[]): number {
     if (args[0] && !BLOCK_ID_RE.test(args[0])) return this.getVariable(args[0]);
-    const check = args[0] ? this.doc.meta.checks?.[args[0]] : undefined;
+    const check = args[0] ? this.compiled.meta.checks?.[args[0]] : undefined;
     if (check) return this.getCheck(args[0], check);
-    const executor = args[0] ? this.doc.meta.executors?.[args[0]] : undefined;
+    const executor = args[0] ? this.compiled.meta.executors?.[args[0]] : undefined;
     if (executor) return this.getExecutor(args[0], executor);
+    const trigger = args[0] ? this.compiled.meta.dashboard?.reminders.find(reminder => reminder.key === args[0] && reminder.when !== undefined) : undefined;
+    if (trigger) return this.getTrigger(trigger);
     const block = this.blockArg('get', args);
     if (!block) return this.lastCode;
-    if (args[1] === 'json') return this.print(JSON.stringify(block.toJSON(), null, 1));
+    this.printed.add(block.id);
+    if (args[1] === ARGUMENT.json) return this.print(JSON.stringify(block, null, BLOCK_JSON_INDENT));
     this.print(this.text(block));
-    const tags = block.tags.length > 0 ? `  ${block.tags.map(t => `#${t}`).join(' ')}` : '';
-    this.out(`# ${block.kind} ${block.name}  ${block.id}  ${block.chars}ch${tags}`);
+    const view = this.view(block);
+    this.out(`# ${view.title}  ${block.id}  ${block.chars}ch${view.tagged}`);
     this.links(block);
+    return 0;
+  }
+
+  /** `get <whn-…>`: one trigger alone — its condition and its body, as its block holds it — then the block it is written in. */
+  private getTrigger(trigger: ApReminder): number {
+    const holder = this.byId.get(trigger.block);
+    const node = holder ? triggerKeys(holder).get(trigger.key) : undefined;
+    if (!holder || !node) return this.notFound(trigger.key);
+    this.printed.add(trigger.key);
+    this.print(renderNodes(this.env, [node]).join('\n'));
+    this.say(WORDS.dashboard.triggerFooter, { title: triggerTitle(node.condition), key: trigger.key, holder: holder.cited(this.cmd) });
     return 0;
   }
 
@@ -369,17 +568,17 @@ export class ApxEngine {
   }
 
   private find(args: string[]): number {
-    if (args.length === 0) return this.fail(2, `find needs text — example: ${this.cmd} find plan`);
+    if (args.length === 0) return this.refuse(2, WORDS.find.needsText);
     const needle = args.join(' ').toLowerCase();
-    let n = 0;
-    for (const block of this.doc.all()) {
-      const lines = this.text(block).split('\n').filter(l => l.toLowerCase().includes(needle));
+    let matched = 0;
+    for (const block of allBlocks(this.compiled)) {
+      const lines = this.text(block).split('\n').filter(line => line.toLowerCase().includes(needle));
       if (lines.length === 0) continue;
-      n++;
-      this.out(this.lsLine(block));
+      matched++;
+      this.out(this.listed(block));
       for (const line of lines) this.out(`  > ${line.trim()}`);
     }
-    this.out(`# ${n} block${n === 1 ? '' : 's'}${n === 0 ? ' match' : ''}`);
+    this.out(`# ${countOf(matched, 'block', 'blocks')}${matched === 0 ? ' match' : ''}`);
     return 0;
   }
 
@@ -391,18 +590,18 @@ export class ApxEngine {
   private flow(args: string[]): number {
     const block = this.blockArg('flow', args);
     if (!block) return this.lastCode;
-    if (block.kind !== 'flow') return this.fail(2, `${block.id} is a ${block.kind}, not a flow — the flows: ${this.cmd} ls kind=flow`);
+    if (block.kind !== BLOCK_KIND.flow) return this.refuse(EXIT.usage, WORDS.flow.notFlow, { id: block.id, kind: block.kind });
     const script = this.flowScript(block);
-    const run = this.doc.meta.flowRun;
+    const run = this.compiled.meta.flowRun;
     if (script && run) return this.print(fill(run, { script, steps: `${this.cmd} get ${block.id}` }));
-    this.out(`# flow ${block.name} — carry out its steps in order:`);
+    this.say(WORDS.flow.steps, { name: block.name });
     return this.print(this.text(block));
   }
 
   /** A contract of this agent by id, or null after telling where its contracts are. */
-  private executorArg(verb: string, id: string | undefined): ApExecutorSpec | null {
-    const spec = id ? this.doc.meta.executors?.[id] : undefined;
-    if (!spec) this.lastCode = this.fail(2, `${verb} needs a contract id of this agent (exe-…) — the line that asks for it names it; all of them: ${this.cmd} scope`);
+  executorArg(verb: string, id: string | undefined): ApExecutorSpec | null {
+    const spec = id ? this.compiled.meta.executors?.[id] : undefined;
+    if (!spec) this.lastCode = this.refuse(2, WORDS.executor.needsId, { verb });
     return spec ?? null;
   }
 
@@ -411,16 +610,16 @@ export class ApxEngine {
    * session stores it, parsed when it is JSON — and per constant, with its
    * value. An empty variable fails: the piece cannot be carried out yet.
    */
-  private inputJson(spec: ApExecutorSpec, extra: Record<string, unknown> = {}): Record<string, unknown> | null {
+  inputJson(spec: ApExecutorSpec, extra: Record<string, unknown> = {}): Record<string, unknown> | null {
     const input: Record<string, unknown> = {};
     const parsed = (text: string): unknown => { try { return JSON.parse(text); } catch { return text; } };
     for (const [name, value] of Object.entries(spec.input.constants)) input[name] = parsed(value);
     if (spec.input.vars.length > 0) {
-      const vars = this.sessionVars();
-      if (!vars) return null;
-      const read = this.readVariables(vars, spec.input.vars);
+      const variables = this.sessionVars();
+      if (!variables) return null;
+      const read = this.readVariables(variables, spec.input.vars);
       if ('empty' in read) {
-        this.lastCode = this.fail(1, `${emptyVariable(read.empty)}: fill it before this piece is carried out`);
+        this.lastCode = this.refuse(1, WORDS.executor.unfilled, { empty: emptyVariable(read.empty) });
         return null;
       }
       for (const { name, value } of read.values) input[name] = parsed(value);
@@ -433,41 +632,31 @@ export class ApxEngine {
    * `--into x`): the result is stored in it, as an INTO line's. The arguments
    * without the option; null after telling what is wrong.
    */
-  private intoArg(spec: ApExecutorSpec, id: string, args: string[]): { spec: ApExecutorSpec; args: string[] } | null {
-    const at = args.indexOf('--into');
-    if (at < 0) return { spec, args };
-    const name = args[at + 1];
-    const rest = [...args.slice(0, at), ...args.slice(at + 2)];
-    if (spec.site !== 'procedure') { this.lastCode = this.fail(2, `--into stores a procedure's result — ${id} is a ${spec.site}${spec.output.into ? `, stored in \`${spec.output.into}\` already` : ''}`); return null; }
-    if (!name || !this.variable(name)) { this.lastCode = this.fail(2, `--into needs a variable of this agent${name ? ` — \`${name}\` is none` : ''}: ${this.cmd} scope`); return null; }
+  intoArg(spec: ApExecutorSpec, id: string, args: string[]): { spec: ApExecutorSpec; args: string[] } | null {
+    const flagAt = args.indexOf('--into');
+    if (flagAt < 0) return { spec, args };
+    const name = args[flagAt + 1];
+    const rest = [...args.slice(0, flagAt), ...args.slice(flagAt + 2)];
+    if (spec.site !== SITE.procedure) {
+      const stored = spec.output.into ? fill(WORDS.executor.intoStored, { into: spec.output.into }) : '';
+      this.lastCode = this.refuse(2, WORDS.executor.intoNotProcedure, { id, site: spec.site, stored });
+      return null;
+    }
+    if (!name || !this.variable(name)) {
+      this.lastCode = this.refuse(2, WORDS.executor.intoNeedsVariable, { none: name ? fill(WORDS.executor.intoNone, { name }) : '' });
+      return null;
+    }
     return { spec: { ...spec, output: { ...spec.output, into: name } }, args: rest };
   }
 
-  /**
-   * `input <exe-id>` — what a delegate is handed: the JSON it receives, and
-   * nothing else, then the shape its answer takes — `{"holds": …}` for a
-   * condition, `AS <template>` with an example, or plain text.
-   */
-  private input(args: string[]): number {
-    const spec = this.executorArg('input', args[0]);
-    if (!spec) return this.lastCode;
-    const input = this.inputJson(spec);
-    if (!input) return this.lastCode;
-    this.out(JSON.stringify(input, null, 1));
-    const A = FORMULAS.keywords.EXECUTOR.answer;
-    const shape = this.answerShape(spec);
-    if (spec.output.holds) return this.print(A.holds);
-    if (!shape) return this.print(A.text);
-    const slots = this.doc.slotsOf(shape);
-    this.out(fill(A.shaped, { name: refName(shape) }));
-    return this.print(JSON.stringify(slots ? jsonExample(slots, this.doc.slotResolver()) : {}));
-  }
-
   /** The template a contract's answer is shaped as: its INTO variable's type, or its procedure's AS — null when none. */
-  private answerShape(spec: ApExecutorSpec): ApRef | null {
-    if (spec.output.into) return this.variable(spec.output.into)?.type ?? null;
-    const template = spec.output.template ? this.doc.byKind('template').find(b => b.name === spec.output.template) : undefined;
-    return template ? ({ id: template.id, target: template.address, kind: 'template' } as ApRef) : null;
+  answerShape(spec: ApExecutorSpec): ApRef | null {
+    if (spec.output.into) {
+      const variable = this.variable(spec.output.into);
+      return variable ? variableType(variable) : null;
+    }
+    const template = spec.output.template ? templateNamed(this.compiled, spec.output.template) : null;
+    return template ? ({ id: template.id, target: addressOf(this.compiled, template), kind: BLOCK_KIND.template } as ApRef) : null;
   }
 
   /**
@@ -475,7 +664,7 @@ export class ApxEngine {
    * condition, its INTO variable's template (then stored in it), its procedure's
    * AS template — and recorded in the session. Null when it breaks the contract.
    */
-  private deliver(id: string, spec: ApExecutorSpec, text: string, outcome: ExecutorRecord['outcome'], fingerprint: string): string | null {
+  deliver(id: string, spec: ApExecutorSpec, text: string, outcome: ExecutorRecord['outcome'], fingerprint: string): string | null {
     // Only a condition or a shaped answer is JSON; any other answer is text — stored as is, or only recorded.
     const shape = this.answerShape(spec);
     let value: unknown;
@@ -501,7 +690,7 @@ export class ApxEngine {
   private recordExecution(id: string, spec: ApExecutorSpec, fingerprint: string, outcome: ExecutorRecord['outcome'], holds?: boolean): void {
     const session = this.openSession();
     if (typeof session === 'string') return;
-    const who = spec.executor === PROGRAM ? 'program' : spec.by ?? this.doc.meta.delegate ?? 'delegate';
+    const who = spec.executor === PROGRAM ? 'program' : spec.by ?? this.compiled.meta.delegate ?? 'delegate';
     session.executed({ exe: id, executor: spec.executor, who, fingerprint, outcome, ...(holds === undefined ? {} : { holds }), at: new Date().toISOString() });
   }
 
@@ -510,9 +699,9 @@ export class ApxEngine {
    * outcome — and, for an UNTIL's, the round its loop is at, or the limit —
    * or where the answer went.
    */
-  private delivered(id: string, spec: ApExecutorSpec, text: string): number {
+  delivered(id: string, spec: ApExecutorSpec, text: string): number {
     if (spec.output.into) {
-      this.out(`# stored as \`${spec.output.into}\` for this session — read it: ${this.cmd} get ${spec.output.into}`);
+      this.say(WORDS.executor.stored, { into: spec.output.into });
       return 0;
     }
     const code = this.print(text.trim());
@@ -520,39 +709,22 @@ export class ApxEngine {
     if (!session || typeof session === 'string') return code;
     const answers = session.answers(id);
     if (answers.at(-1) !== false) return code;
-    const round = roundOf(answers);
+    const round = roundOf(answers, spec.rounds);
     this.out(`# ${roundLine(round, spec.rounds!, FORMULAS.keywords.EXECUTOR.loop)}`);
     // At the limit the loop ends: an exit of its own, so no command chained after it runs another round.
     return round >= spec.rounds! ? ROUND_LIMIT : code;
   }
 
-  /** `answer <exe-id> -` — a delegate's answer, checked against its contract, stored and recorded. */
-  private answer(argv: string[]): number {
-    const id = argv[0];
-    const found = this.executorArg('answer', id);
-    const into = found && this.intoArg(found, id, argv);
-    if (!into) return this.lastCode;
-    const { spec, args } = into;
-    const from = args[1];
-    if (spec.executor !== 1) return this.fail(1, `a program carries out ${id}, not a delegate: ${this.cmd} run ${id}`);
-    const text = from === '-' || from === undefined ? readFileSync(0, 'utf-8') : args.slice(1).join(' ');
-    const input = this.inputJson(spec);
-    if (!input) return this.lastCode;
-    const broken = this.deliver(id!, spec, text, 'answered', sha256Hex(JSON.stringify(input)));
-    if (broken) return this.fail(6, `the delegate's answer breaks the contract of ${id}: ${broken} — hand it over again, with the same input; nothing was stored`);
-    return this.delivered(id!, spec, text);
-  }
-
   /** A program's files: its folder, its manifest and its script — or null while it has none. */
-  private programFiles(program: string): { dir: string; manifest: ProgramManifest; script: string } | null {
-    const dir = resolve(projectRootOf(this.exe), programDir(program));
-    const manifestPath = join(dir, 'manifest.json');
+  private programFiles(program: string): ProgramFiles | null {
+    const directory = resolve(projectRootOf(this.exe), programDir(program));
+    const manifestPath = join(directory, 'manifest.json');
     if (!existsSync(manifestPath)) return null;
-    const script = readdirSync(dir).find(f => /^script(\.|$)/.test(f));
+    const script = readdirSync(directory).find(file => /^script(\.|$)/.test(file));
     if (!script) return null;
     let manifest: ProgramManifest;
     try { manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')); } catch { return null; }
-    return { dir, manifest, script: join(dir, script) };
+    return { directory, manifest, script: join(directory, script) };
   }
 
   /** The program folder a new version starts from: the one whose manifest names the same lineage — or null. */
@@ -570,7 +742,7 @@ export class ApxEngine {
   }
 
   /** Run a program on one input: its stdout, or why it gave none — refused (exit ≠ 0), timed out, or could not start. */
-  private execute(script: string, input: string, timeout: number): { out: string } | { refused: string } | { timeout: true } | { error: string } {
+  private execute(script: string, input: string, timeout: number): ProgramRun {
     // Its own process group, so a timeout stops whatever the program started too.
     const run = spawnSync(script, [], { input, encoding: 'utf-8', timeout, detached: true } as SpawnSyncOptionsWithStringEncoding);
     const code = (run.error as NodeJS.ErrnoException | undefined)?.code;
@@ -593,62 +765,74 @@ export class ApxEngine {
   private runProgram(argv: string[]): number {
     const id = argv[0];
     const found = this.executorArg('run', id);
-    const into = found && this.intoArg(found, id, argv);
-    if (!into) return this.lastCode;
-    const { spec } = into;
-    const inArg = into.args[1];
-    const again = `${this.cmd} run ${id}${spec.output.into && spec.site === 'procedure' ? ` --into ${spec.output.into}` : ''}`;
-    if (spec.executor !== 2 || !spec.program) return this.fail(1, `a delegate carries out ${id}, not a program: hand it over with \`${this.cmd} input ${id}\`, then \`${this.cmd} answer ${id} -\``);
+    const withInto = found && this.intoArg(found, id, argv);
+    if (!withInto) return this.lastCode;
+    const { spec } = withInto;
+    const inputArgument = withInto.args[1];
+    if (spec.executor !== 2 || !spec.program) return this.refuse(1, WORDS.program.notProgram, { id });
     const files = this.programFiles(spec.program);
-    if (!files) {
-      const previous = this.previousProgram(spec);
-      const writer = this.doc.byKind('procedure').find(b => b.name === WRITE_PROGRAM);
-      return this.fail(10, [
-        `no program yet for ${id} — write it now, in ${programDir(spec.program)}/ at the project root (beside .agent-pack/): manifest.json, the script, tests.json`,
-        writer ? `how: ${this.cmd} get ${writer.id}` : `its contract: ${this.cmd} get ${id}`,
-        `manifest.json: {"version": 1, "timeout_ms": <n>${spec.lineage ? `, "lineage": "${spec.lineage}"` : ''}} — the script: script.<ext>, executable, JSON in on stdin, JSON out on stdout, exit 1 with the reason on stderr to refuse`,
-        `tests.json: [{"why": "…", "input": {…}, "output": <the JSON it must answer>}, {"why": "…", "input": {…}, "exit": 1}] — a "why" starting with CHOICE: for each decision the block left open`,
-        ...(previous ? [`its previous version is ${programDir(previous)}/ — start from it: version + 1, "previous": "${previous}", then delete that folder`] : []),
-        `then run it again: ${again}`,
-      ].join('\n'));
-    }
-    const { dir, manifest, script } = files;
-    if (!(manifest.timeout_ms > 0)) return this.fail(6, `${programDir(spec.program)}/manifest.json sets no timeout_ms — set one`);
-    // A new or changed program proves itself on its own tests first.
-    const testsPath = join(dir, 'tests.json');
-    const proof = sha256Hex(readFileSync(script, 'utf-8') + (existsSync(testsPath) ? readFileSync(testsPath, 'utf-8') : ''));
-    if (manifest.tested !== proof) {
-      let tests: ProgramTest[];
-      try { tests = JSON.parse(readFileSync(testsPath, 'utf-8')); } catch { return this.fail(6, `${programDir(spec.program)}/tests.json is missing or not JSON — a program comes with its tests`); }
-      if (!Array.isArray(tests) || tests.length === 0) return this.fail(6, `${programDir(spec.program)}/tests.json holds no case — a program comes with its tests`);
-      for (const test of tests) {
-        const ran = this.execute(script, JSON.stringify(test.input), manifest.timeout_ms);
-        // Too slow is no wrong answer: the timeout or the speed is to fix, not the logic.
-        if ('timeout' in ran) return this.fail(6, `the program of ${id} did not answer its test "${test.why}" within ${manifest.timeout_ms} ms — raise timeout_ms in ${programDir(spec.program)}/manifest.json, or make the program faster`);
-        const failed = 'exit' in test
-          ? ('refused' in ran ? null : `it should refuse (exit ${test.exit})`)
-          : 'out' in ran ? (sameJson(ran.out, test.output) ? null : `it answered ${ran.out.trim()}`) : `it gave no answer (${'refused' in ran ? ran.refused : 'timeout' in ran ? 'timeout' : ran.error})`;
-        if (failed) return this.fail(6, `the program of ${id} fails its own test "${test.why}": ${failed} — fix the program or the test, then run again`);
-      }
-      writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, tested: proof }, null, 2) + '\n');
-    }
+    if (!files) return this.noProgramYet(id, spec, spec.program);
+    const { manifest, script } = files;
+    const folder = programDir(spec.program);
+    if (!(manifest.timeout_ms > 0)) return this.refuse(6, WORDS.program.noTimeout, { folder });
+    const unproven = this.proveProgram(id, folder, files);
+    if (unproven !== null) return unproven;
     let extra: Record<string, unknown> = {};
     if (spec.input.in) {
-      if (!inArg) return this.fail(2, `${id} takes its input shaped as \`${spec.input.in}\`: ${this.cmd} run ${id} '<json>'`);
-      try { extra = { in: JSON.parse(inArg) }; } catch { return this.fail(2, `the input of ${id} is not JSON`); }
+      if (!inputArgument) return this.refuse(2, WORDS.program.needsInput, { id, shape: spec.input.in });
+      try { extra = { in: JSON.parse(inputArgument) }; } catch { return this.refuse(2, WORDS.program.inputNotJson, { id }); }
     }
     const input = this.inputJson(spec, extra);
     if (!input) return this.lastCode;
     const json = JSON.stringify(input);
     const fingerprint = sha256Hex(json);
-    const record = (outcome: ExecutorRecord['outcome']) => this.recordExecution(id!, spec, fingerprint, outcome);
+    const recordOutcome = (outcome: ExecutorRecord['outcome']) => this.recordExecution(id, spec, fingerprint, outcome);
     const ran = this.execute(script, json, manifest.timeout_ms);
-    if ('timeout' in ran) { record('timeout'); return this.fail(4, `the program of ${id} did not answer within ${manifest.timeout_ms} ms — carry this one out yourself, and say so`); }
+    if ('timeout' in ran) { recordOutcome('timeout'); return this.refuse(4, WORDS.program.timedOut, { id, timeout: manifest.timeout_ms }); }
     if ('error' in ran) return this.fail(6, ran.error);
-    if ('refused' in ran) { record('refused'); return this.fail(3, `the program of ${id} refused its input (${ran.refused}) — stop the procedure and report it; never carry this piece out yourself`); }
-    const broken = this.deliver(id!, spec, ran.out, 'ran', fingerprint);
-    if (broken) { record('broken'); return this.fail(6, `the program of ${id} answered outside its contract: ${broken} — fix the program, then run again`); }
-    return this.delivered(id!, spec, ran.out);
+    if ('refused' in ran) { recordOutcome('refused'); return this.refuse(3, WORDS.program.refused, { id, reason: ran.refused }); }
+    const broken = this.deliver(id, spec, ran.out, 'ran', fingerprint);
+    if (broken) { recordOutcome('broken'); return this.refuse(6, WORDS.program.broken, { id, broken }); }
+    return this.delivered(id, spec, ran.out);
+  }
+
+  /** What a contract with no program yet tells the agent: write it, where, and where the version before it is. */
+  private noProgramYet(id: string, spec: ApExecutorSpec, program: string): number {
+    const again = `${this.cmd} run ${id}${spec.output.into && spec.site === SITE.procedure ? ` --into ${spec.output.into}` : ''}`;
+    const previous = this.previousProgram(spec);
+    const procedures = blocksOfKind(this.compiled, BLOCK_KIND.procedure);
+    const writer = procedures.find(block => block.name === WRITE_PROGRAM);
+    const writerView = writer ? this.view(writer) : null;
+    return this.fail(10, [
+      `no program yet for ${id} — write it now, in ${programDir(program)}/ at the project root (beside .agent-pack/): manifest.json, the script, tests.json`,
+      writerView ? `how: ${writerView.opening(this.cmd)}` : `its contract: ${this.cmd} get ${id}`,
+      `manifest.json: {"version": 1, "timeout_ms": <n>${spec.lineage ? `, "lineage": "${spec.lineage}"` : ''}} — the script: script.<ext>, executable, JSON in on stdin, JSON out on stdout, exit 1 with the reason on stderr to refuse`,
+      `tests.json: [{"why": "…", "input": {…}, "output": <the JSON it must answer>}, {"why": "…", "input": {…}, "exit": 1}] — a "why" starting with CHOICE: for each decision the block left open`,
+      ...(previous ? [`its previous version is ${programDir(previous)}/ — start from it: version + 1, "previous": "${previous}", then delete that folder`] : []),
+      `then run it again: ${again}`,
+    ].join('\n'));
+  }
+
+  /**
+   * A new or changed program proves itself on its own tests first: the exit
+   * that refuses it — or null when it passes, or had passed already.
+   */
+  private proveProgram(id: string, folder: string, { directory, manifest, script }: ProgramFiles): number | null {
+    const testsPath = join(directory, 'tests.json');
+    const proof = sha256Hex(readFileSync(script, 'utf-8') + (existsSync(testsPath) ? readFileSync(testsPath, 'utf-8') : ''));
+    if (manifest.tested === proof) return null;
+    let tests: ProgramTest[];
+    try { tests = JSON.parse(readFileSync(testsPath, 'utf-8')); } catch { return this.refuse(6, WORDS.program.testsMissing, { folder }); }
+    if (!Array.isArray(tests) || tests.length === 0) return this.refuse(6, WORDS.program.testsEmpty, { folder });
+    for (const test of tests) {
+      const ran = this.execute(script, JSON.stringify(test.input), manifest.timeout_ms);
+      // Too slow is no wrong answer: the timeout or the speed is to fix, not the logic.
+      if ('timeout' in ran) return this.refuse(6, WORDS.program.testTimeout, { id, why: test.why, timeout: manifest.timeout_ms, folder });
+      const failure = testFailure(test, ran);
+      if (failure) return this.refuse(6, WORDS.program.testFailed, { id, why: test.why, failure });
+    }
+    writeFileSync(join(directory, 'manifest.json'), `${JSON.stringify({ ...manifest, tested: proof }, null, JSON_INDENT)}\n`);
+    return null;
   }
 
   /**
@@ -662,31 +846,31 @@ export class ApxEngine {
    * answer never says what it checks.
    */
   private async check(args: string[]): Promise<number> {
-    const answer = (outcome: 'open' | 'closed', ...lines: string[]): void => { this.out(outcome); lines.forEach(l => this.out(l)); };
-    const refused = (message: string): number => { answer('closed', `# error: ${message}`); return 2; };
+    const answer = (outcome: Outcome, ...lines: string[]): void => { this.out(outcome); lines.forEach(line => this.out(line)); };
+    const refused = (message: string): number => { answer(OUTCOME.closed, `# error: ${message}`); return 2; };
     const [id] = args;
-    if (!id) return refused(`check needs a condition id — the line that asks for the check names it: ${this.cmd} check cnd-…`);
-    const spec = this.doc.meta.checks?.[id];
-    if (!spec) return refused(`no checked condition with id '${id}' in this agent — its checks: ${this.cmd} scope`);
+    if (!id) return refused(this.phrase(WORDS.check.needsId));
+    const spec = this.compiled.meta.checks?.[id];
+    if (!spec) return refused(this.phrase(WORDS.check.unknown, { id }));
     const config = this.build.checks;
-    if (!config) return refused(`this apx records no judge for its checks — add checks: { adapter: 'jev' } to agent-pack.config.mjs, then run agent-pack bundle all`);
+    if (!config) return refused(WORDS.check.noJudge);
     const session = this.openSession();
-    if (typeof session === 'string') return refused(`${session} — the gate stays closed`);
+    if (typeof session === 'string') return refused(fill(WORDS.check.gateStaysClosed, { reason: session }));
     let judge: JudgePlugin;
-    try { judge = this.judgeNamed(config.adapter); } catch (e) { return refused(`the judge \`${config.adapter}\` cannot be loaded by the apx (${e instanceof Error ? e.message : e})`); }
+    try { judge = this.judgeNamed(config.adapter); } catch (error) { return refused(fill(WORDS.check.judgeNotLoaded, { adapter: config.adapter, reason: reasonOf(error) })); }
     try {
       const verdict = await this.verdict(spec, id, session, judge, config.model);
       const prior = spec.kind === 'UNTIL' ? session.checks(id) : [];
       // This answer's round, counted as closed: it is recorded before the verdict is known.
-      const round = roundOf([...prior.map(r => r.outcome === 'open'), false]);
+      const round = roundOf([...prior.map(earlier => earlier.outcome === OUTCOME.open), false], spec.kind === 'UNTIL' ? spec.rounds : undefined);
       session.record({ ...verdict.record, cnd: id, level: spec.level, round, threshold: config.threshold, at: new Date().toISOString() });
-      if (verdict.open) { answer('open', verdict.why); return 0; }
-      const rounds = spec.kind !== 'UNTIL' ? []
-        : [roundLine(round, config.rounds, FORMULAS.keywords.CHECK.loop)];
-      answer('closed', verdict.why, ...rounds);
+      if (verdict.open) { answer(OUTCOME.open, verdict.why); return 0; }
+      const rounds = spec.kind !== 'UNTIL' || !spec.rounds ? []
+        : [roundLine(round, spec.rounds, FORMULAS.keywords.CHECK.loop)];
+      answer(OUTCOME.closed, verdict.why, ...rounds);
       return 1;
-    } catch (e) {
-      return refused(`the check could not be run or recorded: ${e instanceof Error ? e.message : e}`);
+    } catch (error) {
+      return refused(fill(WORDS.check.failed, { reason: reasonOf(error) }));
     }
   }
 
@@ -700,77 +884,98 @@ export class ApxEngine {
     const sealed = spec.level === 2;
     const threshold = this.build.checks!.threshold;
     const closed = (plain: string, gate: string, record: Partial<CheckRecord> = {}) =>
-      ({ open: false, why: sealed ? `the gate stayed closed — ${gate}` : plain, record: { fingerprint: '', model: '', p: '', ...record, outcome: 'closed' as const } });
+      ({ open: false, why: sealed ? fill(WORDS.check.gateStayedClosed, { gate }) : plain, record: { fingerprint: '', model: '', p: '', ...record, outcome: OUTCOME.closed } });
     const read = this.readVariables(session, spec.vars);
-    if ('empty' in read) return closed(`${emptyVariable(read.empty)}: the condition cannot hold`, 'a variable it reads is empty');
+    if ('empty' in read) return closed(fill(WORDS.check.empty, { empty: emptyVariable(read.empty) }), WORDS.check.emptyGate);
     const state = stateOf(read.values);
     const fingerprint = sha256Hex(state);
     const limit = judge.maxStateChars;
     if (limit !== undefined && state.length > limit) {
-      return closed(`the state is too large for the judge (${state.length} characters, at most ${limit}) — it was not sent`, 'its state is too large for the judge', { fingerprint });
+      return closed(fill(WORDS.check.tooLarge, { length: state.length, limit }), WORDS.check.tooLargeGate, { fingerprint });
     }
-    let answered: { model: string; answers: Record<string, number> };
+    let answered: Awaited<ReturnType<JudgePlugin['ask']>>;
     try {
       answered = await judge.ask(state, [{ id, question: spec.question }], model);
-    } catch (e) {
-      const why = (e instanceof Error ? e.message : String(e)).split(spec.question).join('…');
-      return closed(`the judge could not answer (${why})`, `the judge could not answer (${why})`, { fingerprint });
+    } catch (error) {
+      const couldNotAnswer = fill(WORDS.check.noAnswer, { why: reasonOf(error).split(spec.question).join('…') });
+      return closed(couldNotAnswer, couldNotAnswer, { fingerprint });
     }
-    const p = answered.answers[id];
-    if (typeof p !== 'number' || !(p >= 0 && p <= 1)) return closed('the judge gave no probability', 'the judge gave no probability', { fingerprint, model: answered.model });
-    const record = { fingerprint, model: answered.model, p: String(p) };
-    if (p >= threshold) {
-      return { open: true, why: sealed ? `the gate opened (p=${p})` : `the judge answered p=${p}, at or above ${threshold} — the condition holds`, record: { ...record, outcome: 'open' } };
+    const probability = answered.answers[id];
+    if (typeof probability !== 'number' || !(probability >= 0 && probability <= 1)) return closed(WORDS.check.noProbability, WORDS.check.noProbability, { fingerprint, model: answered.model });
+    const record = { fingerprint, model: answered.model, p: String(probability) };
+    if (probability >= threshold) {
+      return { open: true, why: sealed ? fill(WORDS.check.gateOpened, { probability }) : fill(WORDS.check.holds, { probability, threshold }), record: { ...record, outcome: OUTCOME.open } };
     }
-    return closed(`the judge answered p=${p}, below ${threshold} — the condition does not hold`, `p=${p}, below ${threshold}`, record);
+    return closed(fill(WORDS.check.doesNotHold, { probability, threshold }), fill(WORDS.check.belowGate, { probability, threshold }), record);
   }
 
   /** A delegate's or a program's contract: what it carries out, what it receives, what it answers. */
   private getExecutor(id: string, spec: ApExecutorSpec): number {
-    this.out(`# ${spec.site} ${id}  — ${FORMULAS.keywords.EXECUTOR.who[executorKey(spec.executor)]}${spec.by ? ` \`${spec.by}\`` : ''} carries it out, never you`);
+    this.say(WORDS.executor.describe, { site: spec.site, id, who: FORMULAS.keywords.EXECUTOR.who[executorKey(spec.executor)], by: spec.by ? ` \`${spec.by}\`` : '' });
     this.out(`${spec.site}: ${spec.text}`);
-    const keys = [...spec.input.vars.map(v => `${v} (as stored in this session)`), ...Object.entries(spec.input.constants).map(([k, v]) => `${k} = ${v}`), ...(spec.input.in ? [`in (shaped as ${spec.input.in})`] : [])];
-    this.out(`input: ${keys.length ? keys.join(', ') : 'nothing'}  — one key each, nothing else`);
-    const out = spec.output.holds ? '{"holds": true | false}'
+    const keys = [...spec.input.vars.map(name => `${name} (as stored in this session)`), ...Object.entries(spec.input.constants).map(([key, value]) => `${key} = ${value}`), ...(spec.input.in ? [`in (shaped as ${spec.input.in})`] : [])];
+    this.say(WORDS.executor.input, { keys: keys.length ? keys.join(', ') : 'nothing' });
+    const output = spec.output.holds ? '{"holds": true | false}'
       : spec.output.into ? `the value of \`${spec.output.into}\`${spec.output.template ? `, shaped as ${spec.output.template}` : ''}`
       : spec.output.template ? `shaped as ${spec.output.template}` : 'its result';
-    this.out(`output: ${out}`);
+    this.out(`output: ${output}`);
     return 0;
   }
 
   /** `get <cnd-id>`: a checked condition — its question, unless it is sealed. */
   private getCheck(id: string, spec: ApCheckSpec): number {
-    this.out(`# check ${id}  ${checkedKeyword(spec.kind, spec.level)}  — a judge decides it: ${this.cmd} check ${id}`);
+    this.say(WORDS.check.heading, { id, keyword: checkedKeyword(spec.kind, spec.level) });
     if (spec.level === 2) {
-      this.out('# sealed — what it checks is the judge\'s alone, and is not shown');
+      this.say(WORDS.check.sealed);
       return 0;
     }
     this.out(`question: ${spec.question}`);
-    this.out(`state: ${spec.vars.join(', ')}  — each variable as stored in this session`);
+    this.say(WORDS.check.state, { variables: spec.vars.join(', ') });
     return 0;
   }
 
-  /** What is wrong with a JSON text against a contract template — or null when it fits. */
-  private contractIssues(json: string, template: ApRef): string | null {
+  /**
+   * What is wrong with a JSON text against a contract template — or null when
+   * it fits. With `list`, the text is a list of at least `min` instances,
+   * reported under `name`.
+   */
+  contractIssues(json: string, template: ApRef, list?: { name: string; min: number }): string | null {
     let value: unknown;
     try { value = JSON.parse(json); } catch { return 'not valid JSON'; }
-    const slots = this.doc.slotsOf(template);
+    const slots = slotsOf(this.compiled, template);
     if (!slots) return null;
-    const issues = validateRecord(value, slots, this.doc.slotResolver());
-    return issues.length > 0 ? formatIssues(issues).replace(/\n/g, '; ') : null;
+    const resolver = slotResolver(this.compiled);
+    const issues = list
+      ? validateRecord({ [list.name]: value }, [{ name: list.name, optional: false, spec: { kind: SLOT_KIND.list, ref: refName(template), min: list.min } }], resolver)
+      : validateRecord(value, slots, resolver);
+    return issuesText(issues);
   }
 
   private version(): number {
     this.out(`# ${this.root.name}  ${this.root.id}`);
-    this.out(`# built ${this.build.builtAt} by agent-pack ${this.build.agentPackVersion}  hash ${this.build.hash}  ${this.doc.all().length} blocks`);
+    this.out(`# built ${this.build.builtAt} by agent-pack ${this.build.agentPackVersion}  hash ${this.build.hash}  ${allBlocks(this.compiled).length} blocks`);
     this.out(`# ${CREDIT}`);
     return 0;
   }
 
   private help(): number {
-    const width = Math.max(...HELP.map(([v]) => v.length));
-    for (const [verb, what] of HELP) this.out(`${this.cmd} ${verb.padEnd(width)}  ${what}`);
+    const services = servicesOf(this.compiled);
+    const rows: [string, string][] = [...HELP, ...services.flatMap(service => service.operations.map(operation => [`${service.kind} ${operation.op} ${operation.args}`.trim(), operation.about] as [string, string]))];
+    const width = Math.max(...rows.map(([command]) => command.length));
+    for (const [verb, what] of rows) this.out(`${this.cmd} ${verb.padEnd(width)}  ${what}`);
+    if (this.intros([CALL_TEMPLATE]).length > 0) this.out(callFraming(this.cmd));
     return 0;
+  }
+
+  /** The introductions of `names` this document gives — a block kind's, and how to call this apx. */
+  private intros(names: readonly string[]): Intro[] {
+    return Intro.of(this.compiled, names, this.cmd);
+  }
+
+  /** After a start that asked no question on it and ended well, how to call this apx. Its exit, as given. */
+  private introduceCall(code: number): number {
+    if (code === 0) for (const intro of this.intros([CALL_TEMPLATE])) this.print(intro.printed);
+    return code;
   }
 
   // ------------------------------------------------------------ block views
@@ -788,141 +993,173 @@ export class ApxEngine {
     return this.text(this.root);
   }
 
-  private text(block: ApBlock): string {
-    if (block === this.root) return renderPreamble(this.doc, this.env);
-    if (block.kind === 'team') return this.teamView(block as TeamBlock);
-    return renderEntry(block, 1, this.env);
+  private text(block: ApBlockData): string {
+    // The root of an agent's document is its definition; a team — a unit's root, or a member's team — is its view.
+    if (block.id === this.root.id) return renderPreamble(this.doc, this.env);
+    if (block.kind === BLOCK_KIND.team || block.kind === BLOCK_KIND.main) return this.teamView(block);
+    return renderEntry(this.view(block), 1, this.env);
   }
 
-  /** The team — members with the command that reaches each, routing, shared block. */
-  private teamView(team: TeamBlock): string {
-    const out = [this.headLine(team)];
-    if (team.members.length > 0) {
-      out.push('members:');
-      for (const m of team.members) {
-        const member = this.doc.resolve(m);
-        out.push(`  ${this.refLabel(m)}${member?.about ? `  — ${member.about}` : ''}`);
-      }
-    }
-    if (team.routing?.length) {
-      out.push('routing:');
-      for (const r of team.routing) out.push(`  WHEN ${r.when}  -> ${this.refLabel(r.run)}`);
-    }
-    if (team.shared) out.push(`shared: ${team.shared}`);
-    return out.join('\n') + '\n';
+  /** A unit — a team, or the main: members with the command that reaches each, the main's teams, routing, a team's shared block. */
+  private teamView(team: ApBlockData): string {
+    const section = (title: string, rows: string[]): string[] => (rows.length > 0 ? [`${title}:`, ...rows.map(row => `  ${row}`)] : []);
+    const memberRow = (memberRef: ApRef): string => {
+      const label = this.refLabel(memberRef);
+      return this.doc.reach(memberRef)?.described(label) ?? label;
+    };
+    const shared = team.kind === BLOCK_KIND.team ? sharedOf(team) : null;
+    const view = this.view(team);
+    const members = membersOf(team);
+    const teams = team.kind === BLOCK_KIND.main ? teamsOf(team) : [];
+    return `${[
+      view.heading,
+      ...section('members', members.map(memberRow)),
+      ...section('teams', teams.map(teamRef => this.refLabel(teamRef))),
+      ...section('routing', renderNodes(this.env, team.body)),
+      ...(shared ? [`shared: ${shared}`] : []),
+    ].join('\n')}\n`;
   }
 
   /** `uses:` and `used by:` of a block, each with its command. */
-  private links(block: ApBlock): void {
+  private links(block: ApBlockData): void {
     // Every policy in the document binds the agent — imported, not referenced by a line.
-    const policies = block === this.root ? this.doc.byKind('policy') : [];
-    const uses = [...uniqueRefs(block.toJSON()).map(r => this.refLabel(r)), ...policies.map(p => this.label(p))];
+    const isRoot = block.id === this.root.id;
+    const policies = isRoot ? blocksOfKind(this.compiled, BLOCK_KIND.policy) : [];
+    const references = uniqueRefs(block);
+    const uses = [...references.map(reference => this.refLabel(reference)), ...policies.map(policy => this.label(policy))];
     this.out('uses:');
     if (uses.length === 0) this.out('  (nothing)');
     for (const use of uses) this.out(`  ${use}`);
     this.out('used by:');
-    const users = this.doc.all().filter(b => b !== block && (
-      uniqueRefs(b.toJSON()).some(r => r.target === block.address) || (block.kind === 'policy' && b === this.root)));
-    if (users.length === 0) this.out('  (nothing inside this agent)');
+    const address = addressOf(this.compiled, block);
+    const blocks = allBlocks(this.compiled);
+    const users = blocks.filter(candidate => {
+      const candidateReferences = uniqueRefs(candidate);
+      return candidate.id !== block.id && (candidateReferences.some(reference => reference.target === address) || (block.kind === BLOCK_KIND.policy && candidate.id === this.root.id));
+    });
+    if (users.length === 0) this.say(WORDS.lookup.nothingInside);
     for (const user of users) this.out(`  ${this.label(user)}`);
   }
 
   // ---------------------------------------------------------------- helpers
 
   /** `kind name  [command]` — how a block reads in the engine's views. */
-  private label(block: ApBlock): string {
-    return `${block.kind} ${block.name}  [${this.cmd} ${block.kind === 'flow' ? 'flow' : 'get'} ${block.id}]`;
+  private label(block: ApBlockData): string {
+    const view = this.view(block);
+    return view.cited(this.cmd);
   }
 
-  /** A reference as a label: here → its block; a fellow agent → its own executable. */
-  private refLabel(ref: ApRef): string {
-    const block = this.doc.resolve(ref);
+  /** Its line in the agent's scope view. */
+  private inScope(block: ApBlockData): string {
+    const view = this.view(block);
+    return view.inScope(this.cmd);
+  }
+
+  /** Its line in a catalog. */
+  private listed(block: ApBlockData): string {
+    const view = this.view(block);
+    return view.listed();
+  }
+
+  /** A reference as a label: here → its block; a fellow agent → its own executable; a team → its apx, whose start prints its routing and flows. */
+  private refLabel(reference: ApRef): string {
+    const block = resolveRef(this.compiled, reference);
     if (block) return this.label(block);
-    const name = refName(ref);
-    if (ref.kind === 'agent') return `agent ${name}  [${this.sibling(name)} scope]`;
-    return `${ref.kind} ${name}  (missing from the compiled sources)`;
+    const name = refName(reference);
+    if (reference.kind === BLOCK_KIND.agent) return `agent ${name}  [${this.sibling(name)} scope]`;
+    if (reference.kind === BLOCK_KIND.team) return `team ${name}  [${this.sibling(name)} start]`;
+    return `${reference.kind} ${name}  (missing from the compiled sources)`;
   }
 
-  /** How to run a fellow agent's executable: beside this one. */
+  /** How to run a fellow agent: through the same unit, or its executable beside this one, in the same form — an apx by Node, a binary as it is. */
   private sibling(name: string): string {
-    return `node ${join(dirname(this.exe), `${name}.apx`)}`;
-  }
-
-  private headLine(block: ApBlock): string {
-    return `# ${block.kind} ${block.name}${block.about ? ` — ${block.about}` : ''}`;
-  }
-
-  private lsLine(block: ApBlock): string {
-    const tags = block.tags.length > 0 ? `  ${block.tags.map(t => `#${t}`).join(' ')}` : '';
-    return `${block.id}  ${block.name}${tags}${block.about ? `  — ${block.about}` : ''}`;
+    if (this.inUnit !== null) return `${runCommand(this.exe)} ${name}`;
+    return runCommand(join(dirname(this.exe), isApx(this.exe) ? `${name}.apx` : name));
   }
 
   /** Blocks grouped by kind, in reading order. */
-  private groups(blocks: ApBlock[]): [string, ApBlock[]][] {
-    const kinds = [...new Set(blocks.map(b => b.kind))].sort((a, b) => kindRank(a) - kindRank(b));
-    return kinds.map(kind => [kind, blocks.filter(b => b.kind === kind)]);
+  private groups(blocks: ApBlockData[]): [string, ApBlockData[]][] {
+    const kinds = [...new Set(blocks.map(block => block.kind))].sort((left, right) => kindRank(left) - kindRank(right));
+    return kinds.map(kind => [kind, blocks.filter(block => block.kind === kind)]);
   }
 
   /** The compiled script of this version of a flow — or null. */
-  private flowScript(flow: ApBlock): string | null {
+  private flowScript(flow: ApBlockData): string | null {
     const stem = flowScriptStem(flow.id, flow.contentHash);
-    return this.findIn(FLOWS_DIR, f => f.startsWith(`${stem}.`));
+    return this.findIn(FLOWS_DIR, file => file.startsWith(`${stem}.`));
   }
 
   /** The first file of a project folder that matches — its path, or null. */
   private findIn(folder: string, match: (file: string) => boolean): string | null {
-    const dir = resolve(projectRootOf(this.exe), folder);
-    if (!existsSync(dir)) return null;
-    const file = readdirSync(dir).find(match);
-    return file ? join(dir, file) : null;
+    const directory = resolve(projectRootOf(this.exe), folder);
+    if (!existsSync(directory)) return null;
+    const file = readdirSync(directory).find(match);
+    return file ? join(directory, file) : null;
   }
 
-  /** The quiz: the questions of every kind this agent holds, in reading order. */
-  /** Questions on the kinds the agent still reads on demand — an opened block needs no quiz. */
-  private quiz(): (QuizQuestion & { kind: string })[] {
-    const guides = FORMULAS.blocks as unknown as Record<string, { quiz?: QuizQuestion[] }>;
-    const opened = new Set(this.opened());
-    const pending = this.doc.all().filter(b => b !== this.root && !opened.has(b));
-    if (pending.length === 0) return [];
-    return this.groups([this.root, ...pending]).flatMap(([kind]) => (guides[kind]?.quiz ?? []).map(q => ({ ...q, kind })));
+  /** The quiz: the questions on the kinds the agent still reads on demand, in reading order — an opened block needs no quiz — then on calling this apx. */
+  private quiz(): Quiz {
+    const openedBlocks = this.opened();
+    const opened = new Set(openedBlocks.map(block => block.id));
+    const blocks = allBlocks(this.compiled);
+    const pending = blocks.filter(block => block.id !== this.root.id && !opened.has(block.id));
+    if (pending.length === 0) return new Quiz([], this.cmd);
+    const kinds = this.groups([this.root, ...pending]).map(([kind]) => kind);
+    return new Quiz(this.intros([...kinds, CALL_TEMPLATE]), this.cmd);
   }
 
   /** The block named by a verb's id argument, or null after printing the error. */
-  private lastCode = 0;
-  private blockArg(verb: string, args: string[]): ApBlock | null {
+  lastCode = 0;
+  private blockArg(verb: string, args: string[]): ApBlockData | null {
     const id = args[0];
     if (!id) {
-      this.lastCode = this.fail(2, `${verb} needs a block id — example: ${this.cmd} ${verb} ${this.root.id}`);
+      this.lastCode = this.refuse(2, WORDS.lookup.needsId, { verb, id: this.root.id });
       return null;
     }
-    const block = this.byId.get(id);
+    const block = blockWithId(this.compiled, id);
     if (block) return block;
-    const team = this.doc.byKind('team')[0] as TeamBlock | undefined;
-    const fellow = team?.members.find(m => m.id === id && !this.doc.resolve(m));
+    const [team] = blocksOfKind(this.compiled, BLOCK_KIND.team);
+    const members = team ? membersOf(team) : [];
+    const fellow = members.find(member => member.id === id && !resolveRef(this.compiled, member));
     this.lastCode = fellow
-      ? this.fail(1, `${id} is an agent defined in its own executable — run: ${this.sibling(addressName(fellow.target))} scope`)
+      ? this.refuse(1, WORDS.lookup.fellow, { id, sibling: this.sibling(addressName(fellow.target)) })
       : this.notFound(id);
     return null;
   }
 
   /** Neither a block nor a variable answers to this name. */
   private notFound(name: string): number {
-    return this.fail(1, `no block with id '${name}' and no variable named so — list them: ${this.cmd} ls`);
+    return this.refuse(1, WORDS.lookup.notFound, { name });
   }
 
-  private out(line: string): void {
+  out(line: string): void {
     this.write(line);
   }
 
   /** Print a multi-line text as it is (one trailing newline trimmed). */
-  private print(text: string): number {
+  print(text: string): number {
     this.write(text.replace(/\n$/, ''));
     return 0;
   }
 
-  private fail(code: number, message: string): number {
+  fail(code: number, message: string): number {
     this.write(`# error: ${message}`);
     return code;
+  }
+
+  /** A formula filled with `values` and the command prefix every printed command starts with. */
+  phrase(formula: string, values: Record<string, string | number> = {}): string {
+    return fill(formula, { cmd: this.cmd, ...values });
+  }
+
+  /** Print a formula, filled. */
+  say(formula: string, values: Record<string, string | number> = {}): void {
+    this.out(this.phrase(formula, values));
+  }
+
+  /** Fail with a formula, filled — its exit code is returned. */
+  refuse(code: number, formula: string, values: Record<string, string | number> = {}): number {
+    return this.fail(code, this.phrase(formula, values));
   }
 
   // -------------------------------------------------------------- variables
@@ -933,26 +1170,33 @@ export class ApxEngine {
    * is still empty). The value is printed last, as stored, byte for byte.
    */
   private getVariable(name: string): number {
-    const constant = constantOf(this.doc.mdSource?.vars, name);
+    // A variable's view ends with its value, data a program may read: the dashboard never follows it.
+    this.exempt = true;
+    const constant = constantOf(this.compiled.meta.md?.vars, name);
     if (constant !== undefined) {
-      this.out(`# constant ${name} = ${constant}  — fixed at compile time: its value is written where it is read`);
+      this.say(WORDS.variables.constant, { name, value: constant });
       return 0;
     }
     const block = this.variable(name);
     if (!block) return this.notFound(name);
-    const vars = this.sessionVars();
-    if (!vars) return this.lastCode;
+    const variables = this.sessionVars();
+    if (!variables) return this.lastCode;
     let stored: string | null;
-    try { stored = vars.read(name, block.scope); } catch (e) { return this.fail(2, `reading ${name}: ${e instanceof Error ? e.message : e}`); }
+    try { stored = variables.read(name, variableScope(block)); } catch (error) { return this.fail(EXIT.usage, `reading ${name}: ${reasonOf(error)}`); }
     this.print(this.text(block));
-    this.out(`# var ${name}  ${block.id}`);
+    const view = this.view(block);
+    this.out(`# ${view.title}  ${block.id}`);
     this.links(block);
     this.out('read by:');
-    const readers = this.doc.all().filter(b => readsOf(JSON.stringify(b.body)).some(r => r.name === name && !r.field));
-    if (readers.length === 0) this.out('  (nothing inside this agent)');
+    const blocks = allBlocks(this.compiled);
+    const readers = blocks.filter(candidate => {
+      const reads = readsOf(JSON.stringify(candidate.body));
+      return reads.some(read => read.name === name && !read.field);
+    });
+    if (readers.length === 0) this.say(WORDS.lookup.nothingInside);
     for (const reader of readers) this.out(`  ${this.label(reader)}`);
     if (stored === null) {
-      this.out('# value: (empty — nothing stored in this session yet)');
+      this.say(WORDS.variables.valueEmpty);
     } else {
       this.out('# value:');
       this.write(stored);
@@ -968,17 +1212,23 @@ export class ApxEngine {
   private set(args: string[]): number {
     const [name, ...rest] = args;
     if (!name || rest.length === 0) {
-      return this.fail(2, `set needs a variable and its value — ${this.cmd} set <name> <value>, or ${this.cmd} set <name> - with the value on stdin`);
+      return this.refuse(2, WORDS.variables.setNeeds);
     }
-    if (constantOf(this.doc.mdSource?.vars, name) !== undefined) {
-      return this.fail(1, `\`${name}\` is a constant, fixed at compile time — only a variable is set; nothing was written`);
+    if (constantOf(this.compiled.meta.md?.vars, name) !== undefined) {
+      return this.refuse(1, WORDS.variables.setConstant, { name });
     }
     const block = this.variable(name);
-    if (!block) return this.fail(1, `no variable \`${name}\` in this agent — the variables: ${this.cmd} ls kind=var; nothing was written`);
+    if (!block) return this.refuse(1, WORDS.variables.setUnknown, { name });
     const value = rest.length === 1 && rest[0] === '-' ? readFileSync(0, 'utf-8') : rest.join(' ');
     const failed = this.storeVariable(block, value);
-    if (failed) return this.fail(failed.code, `${failed.reason} — nothing was written`);
-    this.out(`# ${name} stored for this session — read it: ${this.cmd} get ${name}`);
+    if (failed) {
+      // A typed value refused: the shape it takes, spelled out, so the next try is the right one.
+      const type = variableType(block);
+      const slots = type ? slotsOf(this.compiled, type) : null;
+      if (type && slots && failed.code === EXIT.usage) this.out(`# the JSON \`${refName(type)}\` takes: ${JSON.stringify(jsonExample(slots, slotResolver(this.compiled)))}`);
+      return this.refuse(failed.code, WORDS.variables.setRefused, { reason: failed.reason });
+    }
+    this.say(WORDS.variables.setDone, { name });
     return 0;
   }
 
@@ -987,25 +1237,26 @@ export class ApxEngine {
    * (compiled into this agent) accepts. Null once stored; else why not, and the
    * exit code to fail with — `set`, and an answer or a run stored `INTO` it.
    */
-  private storeVariable(block: VarBlock, value: string): { code: number; reason: string } | null {
-    const type = block.type ? refName(block.type) : '';
-    if (block.type) {
-      if (!this.doc.slotsOf(block.type)) return { code: 1, reason: `\`${block.name}\` is shaped as \`${type}\`, a template not compiled into this agent` };
-      const issues = this.contractIssues(value, block.type);
-      if (issues) return { code: 2, reason: `the value is not shaped as \`${type}\`: ${issues}` };
+  storeVariable(block: ApBlockData, value: string): { code: number; reason: string } | null {
+    const typeRef = variableType(block);
+    const type = typeRef ? refName(typeRef) : '';
+    if (typeRef) {
+      if (!slotsOf(this.compiled, typeRef)) return { code: EXIT.missing, reason: notCompiled(block.name, type) };
+      const issues = this.contractIssues(value, typeRef);
+      if (issues) return { code: EXIT.usage, reason: `the value is not shaped as \`${type}\`: ${issues}` };
     }
     const session = this.openSession();
-    if (typeof session === 'string') return { code: 2, reason: session };
-    try { session.write(block.name, block.scope, { value, type, by: this.root.name }); } catch (e) { return { code: 2, reason: `storing ${block.name}: ${e instanceof Error ? e.message : e}` }; }
+    if (typeof session === 'string') return { code: EXIT.usage, reason: session };
+    try { session.write(block.name, variableScope(block), { value, type, by: this.root.name }); } catch (error) { return { code: EXIT.usage, reason: `storing ${block.name}: ${reasonOf(error)}` }; }
     return null;
   }
 
   /** The values this session stores for `names`, in order — or the first one that is empty. */
-  private readVariables(session: SessionVars, names: string[]): { values: { name: string; value: string }[] } | { empty: string } {
-    const values: { name: string; value: string }[] = [];
+  readVariables(session: SessionVars, names: string[]): { values: NamedValue[] } | { empty: string } {
+    const values: NamedValue[] = [];
     for (const name of names) {
       const block = this.variable(name);
-      const value = block ? session.read(name, block.scope) : null;
+      const value = block ? session.read(name, variableScope(block)) : null;
       if (value === null || value.trim() === '') return { empty: name };
       values.push({ name, value });
     }
@@ -1013,8 +1264,9 @@ export class ApxEngine {
   }
 
   /** A variable of this agent, by name. */
-  private variable(name: string): VarBlock | null {
-    return (this.doc.byKind('var') as VarBlock[]).find(v => v.name === name) ?? null;
+  variable(name: string): ApBlockData | null {
+    const variables = blocksOfKind(this.compiled, BLOCK_KIND.variable);
+    return variables.find(variable => variable.name === name) ?? null;
   }
 
   /**
@@ -1023,145 +1275,65 @@ export class ApxEngine {
    * id that is no folder name, or storage that cannot keep them: null after
    * the error, nothing read or written.
    */
-  private sessionVars(): SessionVars | null {
+  sessionVars(): SessionVars | null {
     const session = this.openSession();
     if (typeof session !== 'string') return session;
-    this.lastCode = this.fail(2, `${session} — nothing was read or written`);
+    this.lastCode = this.refuse(2, WORDS.variables.nothingDone, { reason: session });
     return null;
   }
 
   /** This session's variables — or why there are none. */
-  private openSession(): SessionVars | string {
-    const env = this.doc.meta.sessionEnv;
-    const id = env ? process.env[env] : undefined;
-    const refused = !env
-      ? 'variables need the harness session id, and this agent was compiled without an adapter that names where it is'
-      : !id ? `variables need the harness session id, and ${env} is not set`
-        : !SESSION_ID_RE.test(id) ? `${env} holds no usable session id (letters, digits, . _ - only)` : null;
-    return refused ?? openSessionVars(resolve(projectRootOf(this.exe)), id!, this.root.name, this.build.tabeli);
+  openSession(): SessionVars | string {
+    const session = this.sessionIdOrReason(WORDS.variables.needs);
+    if ('reason' in session) return session.reason;
+    return openSessionVars(resolve(projectRootOf(this.exe)), session.id, this.root.name);
   }
 
-  // ----------------------------------------------------------------- stores
+  // -------------------------------------------------------------- session
 
-  /** What is wrong with a write against the store's slots — or null when it fits. */
-  private writeIssues(store: Store, args: string[]): string | null {
-    const write = writeFields(args);
-    if (!write) return null;
-    const record: Record<string, unknown> = {};
-    for (const pair of write.pairs) {
-      const eq = pair.indexOf('=');
-      if (eq <= 0) return `\`${pair}\` is not a field=value pair`;
-      const field = pair.slice(0, eq);
-      const value = pair.slice(eq + 1);
-      const slot = store.block.slots.find(sl => sl.name === field);
-      record[field] = slot?.type.kind === 'number' && value.trim() !== '' && !Number.isNaN(Number(value)) ? Number(value) : value;
-    }
-    const slots = slotSpecsOf(store.block.slots, !write.add);
-    const issues = validateRecord(record, slots);
-    return issues.length > 0 ? formatIssues(issues).replace(/\n/g, '; ') : null;
-  }
-
-  /** The stores, each with the table file behind it: beside this file, in `<agent>.state/`. */
-  /** The stores, each with its table file — the location is from the project root, two levels above this file. */
-  private stores(): Store[] {
-    const projections = this.doc.mdSource?.stores ?? {};
-    const root = resolve(projectRootOf(this.exe));
-    return (this.doc.byKind('store') as StoreBlock[]).map(block => {
-      const location = projections[block.address]?.location ?? `${projectStoreDir(this.root.name)}/${block.name}.tbl`;
-      return { block, name: block.name, key: block.storeKey, location, path: join(root, location) };
-    });
-  }
-
-  /**
-   * Forward `<store> [verb …]` to its tabeli table, creating it on first use.
-   * KEY is agent-pack semantics: `a` with the key already present updates that
-   * record instead of duplicating it, as the prompt promises.
-   */
-  private storeVerb(store: Store, args: string[]): number {
-    const refused = this.writeIssues(store, args);
-    if (refused) return this.fail(2, `${store.name}: ${refused} — nothing was written`);
-    const unopened = openTable(store.path, this.build.tabeli);
-    if (unopened) return this.fail(2, unopened);
-    const i = args[0] === 'a' && store.key ? args.findIndex((kv, j) => j > 0 && kv.startsWith(`${store.key}=`)) : -1;
-    let run;
-    if (i > 0) {
-      let upsert;
-      try {
-        upsert = upsertBy(store.path, store.key!, args[i].slice(store.key!.length + 1), [...args.slice(1, i), ...args.slice(i + 1)]);
-      } catch (e) {
-        return this.fail(2, `${store.name}: ${e instanceof Error ? e.message : e} — nothing was written`);
-      }
-      if (upsert.updated !== null) this.out(`# ${args[i]} exists as id=${upsert.updated} — updated, not duplicated`);
-      run = upsert.run;
-    } else {
-      run = runTable(store.path, args);
-    }
-    // errors and manuals name the .tbl — say it in this executable's own words
-    const table = basename(store.path);
-    const text = `${run.stdout ?? ''}${run.stderr ?? ''}`
-      .split(`./${table}`).join(`${this.cmd} ${store.name}`)
-      .split(table).join(`${this.cmd} ${store.name}`)
-      .trimEnd();
-    if (text) this.out(text);
-    return run.status ?? 2;
+  /** The session id the harness gives — or why there is none (the same rule the variables follow). */
+  sessionIdOrReason(needs: string = WORDS.contract.needs): { id: string } | { reason: string } {
+    const sessionEnv = this.compiled.meta.sessionEnv ?? '';
+    const session = harnessSession(sessionEnv);
+    if ('id' in session) return session;
+    return { reason: fill(WORDS.variables[session.missing], { needs, env: sessionEnv }) };
   }
 }
 
-/**
- * A write checked against the store's schema before it reaches the table: `a`
- * adds a whole record (every required slot, the KEY included), `s <id>` sets
- * some fields; either way no unknown field and no value outside its slot type.
- */
-function writeFields(args: string[]): { add: boolean; pairs: string[] } | null {
-  if (args[0] === 'a') return { add: true, pairs: args.slice(1) };
-  if (args[0] === 's') {
-    const end = args.indexOf('if');
-    return { add: false, pairs: args.slice(2, end === -1 ? undefined : end) };
-  }
-  return null;
+/** A contract's issues on one line — null when there are none. */
+function issuesText(issues: ReturnType<typeof validateRecord>): string | null {
+  return issues.length > 0 ? formatIssues(issues).replace(/\n/g, '; ') : null;
 }
 
-interface Store {
-  block: StoreBlock;
-  name: string;
-  key: string | null;
-  location: string;
-  path: string;
-}
 
 function kindRank(kind: string): number {
-  const i = KIND_ORDER.indexOf(kind);
-  return i < 0 ? KIND_ORDER.length : i;
+  const index = KIND_ORDER.indexOf(kind);
+  return index < 0 ? KIND_ORDER.length : index;
 }
 
-function letters(options: string[]): string[] {
-  return options.map((_, i) => String.fromCharCode(97 + i));
-}
 
-function matches(block: ApBlock, key: string, op: string, val: string): boolean {
-  if (key === 'tag') {
-    const tag = val.replace(/^#/, '');   // written `#security` in the source, stored bare
-    return op === '=' ? block.tags.includes(tag) : block.tags.some(t => t.toLowerCase().includes(tag.toLowerCase()));
+/** One `ls` filter: the field it reads, how it compares (`=` exactly, `~` containing), and the text it looks for. */
+interface FilterTerm { key: FilterKey; operator: string; value: string }
+
+type FilterKey = typeof FILTER_KEY[keyof typeof FILTER_KEY];
+
+/** Whether a block satisfies one filter. */
+function matches(block: ApBlockData, { key, operator, value }: FilterTerm): boolean {
+  const exact = operator === '=';
+  if (key === FILTER_KEY.tag) {
+    const tag = value.replace(/^#/, '');   // written `#security` in the source, stored bare
+    return exact ? block.tags.includes(tag) : block.tags.some(blockTag => blockTag.toLowerCase().includes(tag.toLowerCase()));
   }
-  const value = key === 'kind' ? block.kind : key === 'name' ? block.name : block.about ?? '';
-  return op === '=' ? value === val : value.toLowerCase().includes(val.toLowerCase());
+  const field = fieldOf(block, key);
+  return exact ? field === value : field.toLowerCase().includes(value.toLowerCase());
 }
 
-/** Every reference a block's data holds — any `{ kind, target, id }` object — once per target. */
-function uniqueRefs(data: unknown): ApRef[] {
-  const found = new Map<string, ApRef>();
-  const walk = (v: unknown): void => {
-    if (Array.isArray(v)) { v.forEach(walk); return; }
-    if (!v || typeof v !== 'object') return;
-    const o = v as Record<string, unknown>;
-    if (typeof o.target === 'string' && typeof o.kind === 'string' && 'id' in o) {
-      if (!found.has(o.target)) found.set(o.target, o as unknown as ApRef);
-      return;
-    }
-    Object.values(o).forEach(walk);
-  };
-  const { args, body } = data as { args?: unknown; body?: unknown };
-  walk(args);
-  walk(body);
-  return [...found.values()];
+/** The text of a block a filter reads: its kind, its name, or what it is about. */
+function fieldOf(block: ApBlockData, key: FilterKey): string {
+  switch (key) {
+    case FILTER_KEY.kind: return block.kind;
+    case FILTER_KEY.name: return block.name;
+    default: return block.about ?? '';
+  }
 }
+

@@ -2,11 +2,12 @@ IMPORT board-rules FROM @main.policies
 
 EXPORT TEMPLATE plan:
     ABOUT  the routing plan — text gantt
-    TAGS   #board
+    APPLIES #board
     SLOTS:
         request: TEXT MAX_WORDS 25  "one-line restatement"
     BODY:
         request: {request}
+    :BODY
 
 EXPORT PROCEDURE open-card:
     ABOUT  open a card on the board
@@ -15,7 +16,6 @@ EXPORT PROCEDURE open-card:
 
 EXPORT STORE notes:
     ABOUT  working notes kept between sessions
-    TYPE   tabeli
     LASTS  project
     KEY    topic
     SLOTS:

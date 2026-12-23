@@ -16,6 +16,9 @@ import type { ApBlock } from './block.js';
 import type { ApCondCheck, ApCheckSpec } from '../check.js';
 import type { RuleCriteria } from '../shapeCompiler.js';
 import type { ApExecutorSpec } from '../executor.js';
+import type { PluginSpec } from '../plugins.js';
+import type { ApBackgroundWork, ApMark, HarnessInvocation } from '../delegation.js';
+import type { ApDashboard } from '../dashboard.js';
 
 /**
  * A pointer to another block. `id` is the stable identity of the target
@@ -56,16 +59,38 @@ export interface ApDirectiveNode {
   chars: number;
   body?: ApNode[];
   /**
-   * The template the directive's subject takes (`MEM <event>` + `AS <template>`),
-   * or — with `into` — the type of the variable its result fills.
+   * The template the directive's subject takes (`MEM <event>` + `AS <template>`,
+   * `WITH <skill> AS <template>:`), or — with `into` — the type of the variable its result fills.
    */
   shape?: ApShape;
   /** `DO … INTO <name>`: the session variable the step's result is stored in. */
   into?: ApRef;
-  /** `ASK … BY <agent>`: the agent or team the line is handed to; absent = the default delegate. */
+  /** A decorator's (`@WITH …`, `@WITHIN …`): the blocks the work nested below is under — a tag already expanded; a flow's DELEGATE / FORK: the agent or team its BY names. */
+  uses?: ApRef[];
+  /** `DELEGATE … BY <agent>`, `FORK … BY <agent>`: who the line is handed to; absent = the default delegate, or a fork of whoever runs it. */
   by?: string;
-  /** An ASK / COMPUTE line's contract id (`exe-…`, `meta.executors`) — src/executor.ts. */
+  /** `DELEGATE … BY <harness>:<agent>`: the other harness the agent `by` runs on, launched from outside (src/harnesses.ts, D66). */
+  harness?: string;
+  /** `DELEGATE … AS <template>`: the shape of what is handed over — only what it holds is passed (src/delegation.ts). */
+  as?: ApShape;
+  /** `DELEGATE~` / `FORK~`: started in the background — a WAIT takes it back. */
+  async?: true;
+  /** A DELEGATE / COMPUTE line's contract id (`exe-…`, `meta.executors`) — src/executor.ts. */
   exe?: string;
+  /** A flow's `DELEGATE~` / `FORK~`: its id in the apx's registry (`dlg-…`, `meta.background`) — src/delegation.ts. */
+  work?: string;
+  /** A `DELEGATE~` / `FORK~` inside an EACH: one piece per run, `<work>-<k>`. */
+  element?: true;
+  /** A flow's WAIT: the ids of the background work it takes back. */
+  waits?: string[];
+  /** A flow's MARK: its id (`mrk-…`, `meta.marks`); a DELEGATE of a contract list: the MARK it starts. */
+  mark?: string;
+  /** A DELEGATE of a contract list: the list (`DELEGATE <list> BY <agent>`). */
+  list?: string;
+  /** A MARK's `MAX <n>` — absent: the project's `mark.max`. */
+  max?: number;
+  /** A MARK's `WITHIN <domain>`: where its contracts may write beyond their zones. */
+  within?: string;
 }
 
 /** `RUN <name>` — invocation of a runnable (procedure/flow), always a Ref. */
@@ -83,7 +108,7 @@ export interface ApRunNode {
   chars: number;
 }
 
-/** Verbatim text: RAW regions, prose lines. */
+/** Verbatim text: prose lines. */
 export interface ApTextNode {
   type: 'text';
   /** Where the node was written — provenance, never serialized. */
@@ -140,6 +165,8 @@ export interface ApUntilNode {
   indent?: number;
   /** The condition as written — '' when it is sealed (`UNTIL!!`). */
   condition: string;
+  /** The round limit the head wrote (`MAX <n>`) — on every loop someone other than the agent ends; absent on a plain UNTIL. */
+  max?: number;
   /** `UNTIL!` / `UNTIL!!`: who answers for the condition, and its round limit. Absent on a plain UNTIL. */
   check?: ApCondCheck;
   /** `UNTIL*` / `UNTIL**`: the condition is decided by a delegate (1) or a program (2). */
@@ -158,19 +185,20 @@ export interface ApWhenNode {
   /** Source indentation (spaces) within the block body; absent = 0. */
   indent?: number;
   condition: string;
+  /** The `AS <template>` line written in its body: the shape of the answer it gives. */
+  shape?: ApShape;
+  /** `WHEN handed <contract>:` — the contract whose instance is the input of this trigger. */
+  input?: ApRef;
   chars: number;
   body: ApNode[];
 }
 
-/** A flow STEP: signature lifted to fields (title/by/context/shape), DOs in body. */
+/** A flow STEP: a label grouping the lines whoever runs the flow carries out — DO, DELEGATE, FORK, WAIT. */
 export interface ApStepNode {
   type: 'step';
   /** Where the node was written — provenance, never serialized. */
   pos?: ApPos;
   title: string;
-  by: ApRef | null;
-  context: string | null;
-  shape: ApShape | null;
   chars: number;
   body: ApNode[];
 }
@@ -191,12 +219,25 @@ export interface ApInNode {
   body: ApNode[];
 }
 
-export interface ApParallelNode {
-  type: 'parallel';
+export interface ApEachNode {
+  type: 'each';
   /** Where the node was written — provenance, never serialized. */
   pos?: ApPos;
   chars: number;
-  steps: ApStepNode[];
+  indent?: number;
+  /** `EACH <item> IN {{<list>}} MAX <n>`: its delegations run once per element of the list variable (D56). */
+  each: ApEachHead;
+  /** The delegations — DELEGATE and FORK lines — one run of each per element. */
+  body: ApNode[];
+}
+
+export interface ApEachHead {
+  /** The name `{{item}}` reads beneath: the run's element. */
+  item: string;
+  /** The variable holding the list. */
+  list: ApRef;
+  /** The most runs — a longer list is an error at run time. */
+  max: number;
 }
 
 
@@ -248,16 +289,19 @@ export type ApNode =
   | ApVarNode
   | ApWhenNode
   | ApStepNode
-  | ApParallelNode;
+  | ApEachNode;
+
+/** The kinds of a slot's type, each by its name — written once: ApSlotType and the validator's SlotTypeSpec (src/shapeSchema.ts) take theirs from here. */
+export const SLOT_KIND = { text: 'text', number: 'number', enum: 'enum', shape: 'shape', list: 'list', any: 'any' } as const;
 
 /** Machine-resolved slot type (mirror of shapeSchema's SlotTypeSpec, JSON-safe). */
 export type ApSlotType =
-  | { kind: 'text'; minWords?: number; maxWords?: number; regex?: string }
-  | { kind: 'number'; min?: number; max?: number }
-  | { kind: 'enum'; values: string[] }
-  | { kind: 'shape'; ref: ApRef }
-  | { kind: 'list'; ref: ApRef; min?: number; max?: number }
-  | { kind: 'any'; raw: string };
+  | { kind: typeof SLOT_KIND.text; minWords?: number; maxWords?: number; regex?: string }
+  | { kind: typeof SLOT_KIND.number; min?: number; max?: number }
+  | { kind: typeof SLOT_KIND.enum; values: string[] }
+  | { kind: typeof SLOT_KIND.shape; ref: ApRef }
+  | { kind: typeof SLOT_KIND.list; ref: ApRef; min?: number; max?: number }
+  | { kind: typeof SLOT_KIND.any; raw: string };
 
 /** One template slot: resolved type + nested rules as plain directives. */
 /**
@@ -302,7 +346,8 @@ export interface ApBlockData {
   chars: number;
   about: string | null;
   tags: string[];
-  applies: string | null;
+  /** The perimeter tokens of its APPLIES line — absent when it has none. */
+  scopes?: string[];
   when: string;
   args: Record<string, unknown>;
   body: ApNode[];
@@ -314,18 +359,14 @@ export interface ApBlockData {
  * the .ap.json alone must be able to reconstruct the md byte-for-byte.
  */
 export interface ApMdMeta {
-  /** Bootstrap prose (team membership + shared + runtime defaults), RAW-clean. */
+  /** Bootstrap prose (team membership + shared + runtime defaults). */
   bootstrap: string;
   /** Kind introductions, already rendered, keyed by kind — every kind the document holds. */
   intros: Record<string, string>;
   /** Body substitution vars ({{name}} …). */
   vars: Record<string, string>;
-  /** address → auto tags ('#segment') from the source breadcrumb. */
-  breadcrumbs: Record<string, string[]>;
   /** Leading blank lines of the agent body (metadata-strip artifact). */
   agentBodyLead: number;
-  /** Whether the OWNS fence renders in the body (adapter did not claim it). */
-  ownsInBody: boolean;
   /** address → provenance — which part of the md each block belongs to. */
   provenance: Record<string, string>;
   /** address → node index of the block-level AS line in the source body. */
@@ -355,14 +396,16 @@ export type ApOutlineItem =
  * A store as its backing type makes it: the file it lives in, the exact
  * commands (with this store's own fields), and the slots it cannot hold and
  * why. Computed by the store type plugin, once.
- * `unknownType` is set instead when TYPE names no registered backing.
+ * `unknownDriver` is set instead when DRIVER names no installed driver;
+ * `refused` when the driver cannot keep the store at all.
  */
 export interface ApStoreProjection {
-  type: string;
+  driver: string;
   location: string;
   usage: string[];
   rejects: Record<string, string>;
-  unknownType?: { available: string[] };
+  refused?: string;
+  unknownDriver?: { available: string[] };
 }
 
 export interface ApDocumentMeta {
@@ -370,7 +413,7 @@ export interface ApDocumentMeta {
   root: string;
   /** Resolved force-level intros: family → level (as string) → phrase. */
   forceLevels: Record<string, Record<string, string>>;
-  /** Resolved enum primitives (e.g. CONTEXT modes), neutral prose. */
+  /** Resolved enum primitives (e.g. BUDGET tiers), neutral prose. */
   enums: Record<string, Record<string, string>>;
   /**
    * How the active adapter's harness runs a flow from its compiled script
@@ -378,6 +421,12 @@ export interface ApDocumentMeta {
    * read the steps). Absent = the flow's steps are carried out as written.
    */
   flowRun?: string;
+  /**
+   * The active adapter's own words for the delegation lines (`renderings.DELEGATE`,
+   * `.FORK`, `.WAIT`), over the formulas: how its harness starts work in the
+   * background, forks, waits. Absent = the neutral words.
+   */
+  phrases?: Record<string, Record<string, string>>;
   /**
    * The environment variable the active adapter's harness puts its session id
    * in — where the apx finds the session its variables live in. Absent = no
@@ -395,11 +444,45 @@ export interface ApDocumentMeta {
    * its input and its output — src/executor.ts.
    */
   executors?: Record<string, ApExecutorSpec>;
+  /**
+   * What this agent's flows start in the background, by id (`dlg-…`): the flow,
+   * the step, the task, its INTO and its BY — the apx's registry starts from here
+   * (src/delegation.ts, src/apx/services/delegate.ts).
+   */
+  background?: Record<string, ApBackgroundWork>;
+  /**
+   * What this agent's flows MARK, by id (`mrk-…`): the flow, the step, the list
+   * it fills, the spec of each zone, its limit (0: the project's `mark.max`) and
+   * its domain — the contracts it binds start from here (src/delegation.ts).
+   */
+  marks?: Record<string, ApMark>;
+  /**
+   * The launch recipe of each other harness this agent's delegations go to, by
+   * harness (`BY <harness>:<agent>`, D66) — what the apx fills when the piece
+   * starts: the command, the rules to run it by, the files the copy is given.
+   */
+  harnesses?: Record<string, HarnessInvocation>;
+  /** The plugins whose blocks this agent holds, by name — the apx serves them from here (src/plugins.ts). */
+  plugins?: Record<string, PluginSpec>;
   /** The agent an ASK without BY is handed to — set when this agent has one (src/executor.ts). */
   delegate?: string;
   /** The model this agent runs on, from the `delegate.models` config key — absent: the harness decides. */
   model?: string;
+  /** What the dashboard may remind this agent of, weighed (src/dashboard.ts) — absent: no `dashboard` config reached the compilation. */
+  dashboard?: ApDashboard;
   /** Md-projection metadata — present when the document renders prose. */
   md?: ApMdMeta;
+}
+
+/**
+ * What the compiler works out of a document's blocks and writes beside its
+ * meta (`ApDocument.asJson`) — always present in a compiled document, so the
+ * apx reads it instead of working it out again.
+ */
+export interface ApDerivedMeta {
+  /** The addresses of the stores the agent itself works in — every store but one only a dimension's `STORE` names, unless an `IN` names it too. */
+  agentStores: string[];
+  /** Each dimension's defhash, by its id — the name of its cache (src/apx/dimensions.ts), worked out on its blocks' canonical shapes. */
+  defhashes: Record<string, string>;
 }
 

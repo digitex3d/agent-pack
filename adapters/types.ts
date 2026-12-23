@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { resolve } from 'path';
+import { resolve } from 'node:path';
 import type { ApDocument } from '../src/apdoc/document.js';
 import type { ApBlock } from '../src/apdoc/block.js';
+import type { BudgetModels } from './budget.js';
 
 export interface AdapterCtx {
   projectRoot: string;
@@ -33,7 +34,7 @@ export const neutralEmitter: Emitter = (b, ctx) => [{
  * `instanceof` returns false for a bundle that is, in every way that matters, an
  * agent. A string compares by value and is immune to that.
  */
-export type BundleKind = 'agent' | 'playbook';
+export type BundleKind = 'agent' | 'skill';
 
 export abstract class Bundle {
   /** The core stamps this at construction — it is the only party that knows for sure. */
@@ -44,7 +45,7 @@ export abstract class Bundle {
   /**
    * All metadata-style primitives extracted from the source, keyed by
    * keyword. e.g. `metadata.get('ABOUT')[0]` is the description, and
-   * `metadata.get('WHEN')` is the list of trigger lines (playbook).
+   * `metadata.get('AS')` is the role binding.
    * Single source of truth — adapters obtain frontmatter fields by asking
    * each primitive how it contributes for the active adapter.
    */
@@ -61,8 +62,9 @@ export class AgentBundle extends Bundle {
   readonly kind = 'agent' as const;
 }
 
-export class PlaybookBundle extends Bundle {
-  readonly kind = 'playbook' as const;
+/** A skill: an agent in every respect, written by the adapter as a skill of its harness. */
+export class SkillBundle extends Bundle {
+  readonly kind = 'skill' as const;
 }
 
 /**
@@ -72,11 +74,11 @@ export class PlaybookBundle extends Bundle {
  * and `emitterFor` below looks the handler up by `bundle.kind`.
  *
  * Every key is optional: an adapter that handles only agents simply omits
- * `playbook`, and is then a hard error if asked to emit one (see `emitterFor`).
+ * `skill`, and is then a hard error if asked to emit one (see `emitterFor`).
  */
 export interface AdapterEmitters {
   agent?: Emitter<AgentBundle>;
-  playbook?: Emitter<PlaybookBundle>;
+  skill?: Emitter<SkillBundle>;
 }
 
 export interface AdapterPlugin {
@@ -92,13 +94,21 @@ export interface AdapterPlugin {
    */
   projectPointer?: { file: string; content: string };
   /**
+   * Optional: what the harness keeps in the project's own settings, written
+   * once per build after every agent — `guarded`: some agent works under a
+   * perimeter (an `@WITHIN`, background work, a MARK), so the harness should
+   * stop the writes outside it (D65). Returns the files written, and a problem
+   * to report when the settings could not be read.
+   */
+  projectSettings?: (projectRoot: string, needs: { guarded: boolean }) => { touched: string[]; problem: string | null };
+  /**
    * Optional: harness-native renderings, keyed by keyword then value — the
-   * values of an enum primitive (e.g. `{ CONTEXT: { full: '…' } }`) or the
+   * values of an enum primitive (e.g. `{ BUDGET: { cheap: '…' } }`) or the
    * levels of a force-level family (e.g. `{ MEM: { '0': '…' } }`).
    * The core renders each declared value with the adapter's string instead of
    * the neutral prose, falling back to the neutral rendering for any value the
-   * adapter leaves out. This is how an abstract mode like `CONTEXT inherited`
-   * compiles down to the concrete tool call this harness expresses it with.
+   * adapter leaves out. This is how an abstract level like `MEM!` compiles
+   * down to the concrete memory this harness has.
    */
   renderings?: Record<string, Record<string, string>>;
   /**
@@ -116,6 +126,56 @@ export interface AdapterPlugin {
    * Example: claude-code compiles a Workflow tool script.
    */
   flowScript?: { ext: string; compile(flow: ApBlock, doc: ApDocument): string | null };
+  /**
+   * Optional: how an agent on another harness launches an agent of this one
+   * from outside (D66) — `recipe` the path of its `invoke.ap`, a TEMPLATE whose
+   * BODY is the command line and whose slots' rules say how to run it; `cli`
+   * the executable that command runs; `shape` the flag that binds the answer
+   * to a JSON Schema (`{schema}` its file), when the CLI has one. An adapter
+   * without it cannot be delegated to.
+   * `carry` the files the agent needs that a copy of the project may not hold —
+   * its definition, generated and often untracked (`{agent}` its name) — taken
+   * from the working folder into the copy, never delivered back; `intro` the
+   * line the prompt opens with when the CLI picks the agent by its prompt.
+   * `model` the flag that picks the model the CLI runs on (`{model}` its id),
+   * when the CLI has one — filled with the model the delegated agent's `BUDGET`
+   * tier maps to (`models`), left out when it maps to none.
+   * `fills` the values of the recipe's own slots, filled when the recipe is
+   * read — never a secret: the command line is printed. `transport` how the
+   * command reaches the harness, when not by the harness's own CLI (`acp`).
+   * `transportIntro` the prompt's first line when a transport reaches the
+   * harness and its CLI, which picked the agent itself (`--agent`), is not
+   * run: it names the agent and the native file that defines it.
+   * Example: codex declares `{ recipe: '<dir>/invoke.ap', cli: 'codex', shape: '--output-schema {schema}', model: '-m {model}' }`.
+   */
+  invocation?: Invocation;
+  /**
+   * Optional: further harnesses this adapter reaches, each delegable by its own
+   * name (`BY <name>:<agent>`), with its recipe and its `BUDGET` models —
+   * e.g. the servers the acp adapter is configured with.
+   */
+  harnesses?: { name: string; invocation: Invocation; models?: BudgetModels }[];
+  /**
+   * Optional: the model of its harness each `BUDGET` tier maps to — its own
+   * defaults, or what the project config gives it
+   * (`adapters: [{ name: 'opencode', models: { cheap: '…' } }]`, adapters/budget.ts).
+   * A tier left out runs on the harness's own default model.
+   * Example: claude-code maps `{ cheap: 'haiku', moderate: 'sonnet', costly: 'opus' }`.
+   */
+  models?: BudgetModels;
+}
+
+/** How an agent on another harness launches an agent of this one — see `AdapterPlugin.invocation`. */
+export interface Invocation {
+  recipe: string;
+  cli: string;
+  shape?: string;
+  model?: string;
+  carry?: string[];
+  intro?: string;
+  fills?: Record<string, string>;
+  transport?: string;
+  transportIntro?: string;
 }
 
 /**

@@ -1,14 +1,14 @@
 {
   "name": "agent-pack",
-  "version": "0.28.0",
-  "description": "A programming language to orchestrate agents across every harness.",
+  "version": "0.29.0",
+  "description": "A language for your agents, with imports, types and a compiler that catches mistakes before they run. One source, every harness.",
   "author": "Giuseppe Federico <giuseppefeder@gmail.com>",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/digitex3d/agent-pack.git"
   },
-  "homepage": "https://github.com/digitex3d/agent-pack#readme",
+  "homepage": "https://agent-pack.org",
   "bugs": {
     "url": "https://github.com/digitex3d/agent-pack/issues"
   },
@@ -20,7 +20,6 @@
     "compiler",
     "claude-code",
     "cursor",
-    "junie",
     "agents-md",
     "context-engineering"
   ],
@@ -33,18 +32,18 @@
   },
   "exports": {
     ".": "./dist/index.js",
-    "./adapters/*": "./dist/adapters/*/index.js"
+    "./adapters/*": "./dist/adapters/*/index.js",
+    "./adapters/mcp/server": "./dist/adapters/mcp/server.js"
   },
   "dependencies": {
-    "chokidar": "^5.0.0",
-    "js-yaml": "^4.3.2"
+    "chokidar": "^5.0.0"
   },
   "devDependencies": {
-    "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.0.0",
     "esbuild": "^0.28.2",
     "typescript": "^5.7.0",
-    "vitepress": "^1.6.0"
+    "vitepress": "^1.6.0",
+    "vitest": "5.1.2"
   },
   "files": [
     "dist/",
@@ -54,21 +53,19 @@
     "LICENSE-docs",
     "LICENSE-spec",
     "NOTICE",
-    "TRADEMARKS.md",
-    "tabeli/tabeli.c",
-    "tabeli/Makefile",
-    "tabeli/LICENSE"
+    "TRADEMARKS.md"
   ],
   "scripts": {
     "ap": "node dist/index.js",
-    "build": "npm run build:tabeli && tsc && mkdir -p dist/src/config && cp src/config/*.json dist/src/config/ && npm run build:apx",
-    "build:tabeli": "make --no-print-directory -C tabeli",
-    "test": "npm run build && node test/test.mjs && make --no-print-directory -C tabeli test",
-    "install": "npm run build:tabeli",
+    "version": "node scripts/sync-version.mjs && git add CITATION.cff",
+    "build": "rm -rf dist && tsc && mkdir -p dist/src/config && cp src/config/*.json dist/src/config/ && node scripts/copy-recipes.mjs && node scripts/write-keywords.mjs && npm run build:apx",
+    "test": "npm run build && node test/test.mjs",
+    "migrate:free-blocks": "node scripts/migrate-free-blocks.mjs",
     "prepare": "npm run build",
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "build:apx": "esbuild src/apx/main.ts --bundle --platform=node --format=cjs --target=node20 --log-level=error --define:import.meta.url=__apxUrl \"--banner:js=/*! agent-pack — Copyright (c) 2026 Giuseppe Federico — Apache-2.0 — keep this notice and the NOTICE file */\nconst __apxUrl = require('url').pathToFileURL(__filename).href;\" --outfile=dist/apx-engine.js"
+    "build:apx": "esbuild src/apx/main.ts --bundle --platform=node --format=cjs --target=node20 --log-level=error --define:import.meta.url=__apxUrl \"--banner:js=/*! agent-pack — Copyright (c) 2026 Giuseppe Federico — Apache-2.0 — keep this notice and the NOTICE file */\nconst __apxUrl = require('url').pathToFileURL(__filename).href;\" --outfile=dist/apx-engine.js",
+    "spec": "npm run build --silent && tsc -p spec && vitest run --config spec/vitest.config.ts"
   }
 }

@@ -15,27 +15,33 @@
  *
  * Grammar:
  *
- *   TEMPLATE problem-line
+ *   TEMPLATE problem-line:
  *     SLOTS:
  *       name:        TEXT MAX_WORDS 3    "short label"
  *       severity:    NUMBER 0..100       "severity score"
  *       fixes:       LIST <fix>          "suggested fixes"
  *     BODY:
  *       {name} | {severity}
+ *     :BODY
  *     EXAMPLE:
  *       missing meta description | 70
+ *     :EXAMPLE
+ *
+ *   BODY and EXAMPLE are free blocks, read by no one up to their closer (src/regions.ts).
  *
  *   scalar shorthand:  TEMPLATE role-name: TEXT REGEX /^[a-z-]+$/ "kebab id"
  *
  * Types: TEXT [MAX_WORDS n | MIN_WORDS n | REGEX /p/] · NUMBER n..m / >=n / <=n
- *        · ENUM[a b c] · <template> · LIST <template> [range].
+ *        · ENUM[a, b, c] · <template> · LIST <template> [range].
  * `<template>` / `LIST <template>` emit an internal `@shape(slug)` marker that
  * `resolveShapeRefs` turns into `(id)` after emission — reusing the `AS` path.
  */
 
-import { refSuffix } from './formulas.js';
+import { FORMULAS, fill, refSuffix } from './formulas.js';
 import { markVerbatim } from "./services/text.js";
 import { getIntroByKeyword, toCanonicalKeyword } from './forceLevelConfig.js';
+import { splitList } from './lists.js';
+import { REGION_HEAD_RE, SLOTS_LINE, FREE_ROLE, freeLineRoles, type SlotsLine } from './regions.js';
 
 export interface Range {
   min?: number;
@@ -48,7 +54,7 @@ export interface Slot {
   /** Human render phrase; may contain an `@shape(slug)` marker for refs. */
   typePhrase: string;
   /**
-   * The TYPE expression as written in source (e.g. `ENUM[a b]`, `TEXT MAX_WORDS 3`).
+   * The TYPE expression as written in source (e.g. `ENUM[a, b]`, `TEXT MAX_WORDS 3`).
    * Machine-parseable counterpart of `typePhrase` — consumed by shapeSchema's
    * validator, never rendered.
    */
@@ -78,12 +84,25 @@ export interface ParsedTemplate {
   bodyLayout: string | null;
   example: string | null;
   /** Set for the scalar shorthand (a single typed value, no SLOTS). */
-  scalar: { typePhrase: string; description?: string } | null;
+  scalar: { typePhrase: string; rawType: string; description?: string } | null;
 }
 
 /** Internal marker for `<tpl>` / `LIST <tpl>`; resolved to `(id)` post-emit. */
+/** A slot's name, as a SLOTS line declares it and a layout's `{slot}` reads it. */
+export const SLOT_NAME = '[a-z][\\w-]*';
+
+/** A SLOTS line: its slot's name, `?` when optional, then its type and description. */
+export const SLOT_LINE_RE = new RegExp(`^(${SLOT_NAME})(\\?)?\\s*:\\s*(.+)$`);
+
+/** A template's layout: its BODY as written — or, without one, every slot in order. */
+export function templateLayout(layout: string | null | undefined, slots: readonly { name: string }[]): string {
+  const templateFormulas = FORMULAS.blocks.template;
+  return layout ?? slots.map(slot => fill(templateFormulas.layoutSlot, { name: slot.name })).join(templateFormulas.layoutSeparator);
+}
+
 const SHAPE_REF_RE = /@shape\(([a-z][a-z0-9_-]*)\)/g;
-const REGION_RE = /^(\s*)(SLOTS|BODY|EXAMPLE):\s*$/;
+/** The roles of the lines of a free block no reader reads: its content and its closer. */
+const READ_BY_NO_ONE: ReadonlySet<string> = new Set([FREE_ROLE.content, FREE_ROLE.closer]);
 /** Author-facing marker in an EXAMPLE body composing another template's EXAMPLE verbatim. */
 const EXAMPLE_REF_RE = /\{([a-z][a-z0-9_-]*)\.EXAMPLE\}/g;
 
@@ -91,40 +110,40 @@ const EXAMPLE_REF_RE = /\{([a-z][a-z0-9_-]*)\.EXAMPLE\}/g;
 // Type → human phrase (no validation; unknown forms pass through verbatim)
 // ---------------------------------------------------------------------------
 
-function formatRange(s: string): string {
-  let m: RegExpMatchArray | null;
-  if ((m = s.match(/^(\d+)\.\.(\d+)/))) return `${m[1]}–${m[2]}`;
-  if ((m = s.match(/^>=\s*(\d+)/))) return `≥${m[1]}`;
-  if ((m = s.match(/^<=\s*(\d+)/))) return `≤${m[1]}`;
+function formatRange(text: string): string {
+  let match: RegExpMatchArray | null;
+  if ((match = text.match(/^(\d+)\.\.(\d+)/))) return `${match[1]}–${match[2]}`;
+  if ((match = text.match(/^>=\s*(\d+)/))) return `≥${match[1]}`;
+  if ((match = text.match(/^<=\s*(\d+)/))) return `≤${match[1]}`;
   return '';
 }
 
-function formatTextConstraints(s: string): string {
+function formatTextConstraints(text: string): string {
   const hints: string[] = [];
-  let m: RegExpMatchArray | null;
-  if ((m = s.match(/MIN_WORDS\s+(\d+)/i))) hints.push(`≥${m[1]} words`);
-  if ((m = s.match(/MAX_WORDS\s+(\d+)/i))) hints.push(`≤${m[1]} words`);
-  if ((m = s.match(/REGEX\s+(\/.*\/)/i))) hints.push(`matching ${m[1]}`);
+  let match: RegExpMatchArray | null;
+  if ((match = text.match(/MIN_WORDS\s+(\d+)/i))) hints.push(`≥${match[1]} words`);
+  if ((match = text.match(/MAX_WORDS\s+(\d+)/i))) hints.push(`≤${match[1]} words`);
+  if ((match = text.match(/REGEX\s+(\/.*\/)/i))) hints.push(`matching ${match[1]}`);
   return hints.join(', ');
 }
 
 function typeToPhrase(typePart: string): string {
-  let m: RegExpMatchArray | null;
-  if ((m = typePart.match(/^LIST\s+<([a-z][a-z0-9_-]*)>\s*(.*)$/i))) {
-    const card = formatRange(m[2].trim());
-    return `list of @shape(${m[1]})${card ? ` (${card})` : ''}`;
+  let match: RegExpMatchArray | null;
+  if ((match = typePart.match(/^LIST\s+<([a-z][a-z0-9_-]*)>\s*(.*)$/i))) {
+    const card = formatRange(match[2].trim());
+    return `list of @shape(${match[1]})${card ? ` (${card})` : ''}`;
   }
-  if ((m = typePart.match(/^<([a-z][a-z0-9_-]*)>$/))) return `@shape(${m[1]})`;
-  if ((m = typePart.match(/^ENUM\[(.*)\]$/i))) {
-    const vals = m[1].trim().split(/\s+/).filter(Boolean);
+  if ((match = typePart.match(/^<([a-z][a-z0-9_-]*)>$/))) return `@shape(${match[1]})`;
+  if ((match = typePart.match(/^ENUM\[(.*)\]$/i))) {
+    const vals = splitList(match[1]);
     return `one of: ${vals.join(', ')}`;
   }
-  if ((m = typePart.match(/^NUMBER\b\s*(.*)$/i))) {
-    const r = formatRange(m[1].trim());
-    return `number${r ? ` (${r})` : ''}`;
+  if ((match = typePart.match(/^NUMBER\b\s*(.*)$/i))) {
+    const range = formatRange(match[1].trim());
+    return `number${range ? ` (${range})` : ''}`;
   }
-  if ((m = typePart.match(/^TEXT\b\s*(.*)$/i))) {
-    const hints = formatTextConstraints(m[1].trim());
+  if ((match = typePart.match(/^TEXT\b\s*(.*)$/i))) {
+    const hints = formatTextConstraints(match[1].trim());
     return `text${hints ? ` (${hints})` : ''}`;
   }
   return typePart; // unknown — render verbatim, no error
@@ -141,22 +160,36 @@ function looksTyped(typePart: string): boolean {
 
 /** Split a trailing `"description"` off a slot/scalar declaration. */
 function splitDesc(rest: string): { typePart: string; desc?: string } {
-  const m = rest.match(/^(.*?)\s*"([^"]*)"\s*$/);
-  if (m) return { typePart: m[1].trim(), desc: m[2] || undefined };
+  const match = rest.match(/^(.*?)\s*"([^"]*)"\s*$/);
+  if (match) return { typePart: match[1].trim(), desc: match[2] || undefined };
   return { typePart: rest };
 }
 
 /** Remove the common leading indent from region lines and trim trailing space. */
 function dedent(lines: string[]): string {
-  const nonBlank = lines.filter(l => l.trim() !== '');
+  const nonBlank = lines.filter(line => line.trim() !== '');
   if (nonBlank.length === 0) return '';
-  const min = Math.min(...nonBlank.map(l => (l.match(/^\s*/) as RegExpMatchArray)[0].length));
-  return lines.map(l => l.slice(min)).join('\n').replace(/\s+$/, '');
+  const min = Math.min(...nonBlank.map(line => (line.match(/^\s*/) as RegExpMatchArray)[0].length));
+  return lines.map(line => line.slice(min)).join('\n').replace(/\s+$/, '');
 }
 
 /** Calibrated intro for a force-level rule token (direct form or alias), or null. */
 function ruleIntro(token: string): string | null {
   return getIntroByKeyword(toCanonicalKeyword(token));
+}
+
+/** A SLOTS line saying what a judge's answer means for the rule above it: `YES …` / `NO …`. */
+const CRITERION_RE = /^(YES|NO)\s+(.+)$/;
+/** A SLOTS line opening with a keyword-like word — a rule when the word is a force level. */
+const RULE_RE = /^(!?[A-Z][A-Z0-9-]*!*)\s+(.+)$/;
+
+/** The class of a SLOTS line (src/regions.ts): a field, a force-level rule, a YES/NO criterion — null for any other. */
+export function slotsLineClass(line: string): SlotsLine | null {
+  const trimmed = line.trim();
+  if (SLOT_LINE_RE.test(trimmed)) return SLOTS_LINE.field;
+  if (CRITERION_RE.test(trimmed)) return SLOTS_LINE.criterion;
+  const rule = RULE_RE.exec(trimmed);
+  return rule && ruleIntro(rule[1]) ? SLOTS_LINE.rule : null;
 }
 
 /**
@@ -173,32 +206,31 @@ function ruleIntro(token: string): string | null {
 function parseSlots(lines: string[]): Slot[] {
   const out: Slot[] = [];
   for (const raw of lines) {
-    const t = raw.trim();
-    if (t === '' || t.startsWith('#')) continue;
-    const m = t.match(/^([a-z][\w-]*)(\?)?\s*:\s*(.+)$/);
-    if (m) {
-      const { typePart, desc } = splitDesc(m[3].trim());
-      out.push({ name: m[1], optional: m[2] === '?', typePhrase: typeToPhrase(typePart), rawType: typePart, description: desc, rules: [], rawRules: [] });
+    const trimmed = raw.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const match = trimmed.match(SLOT_LINE_RE);
+    if (match) {
+      const { typePart, desc } = splitDesc(match[3].trim());
+      out.push({ name: match[1], optional: match[2] === '?', typePhrase: typeToPhrase(typePart), rawType: typePart, description: desc, rules: [], rawRules: [] });
       continue;
     }
-    const cm = t.match(/^(YES|NO)\s+(.+)$/);
+    const cm = trimmed.match(CRITERION_RE);
     if (cm) {
       const rule = out[out.length - 1]?.rawRules?.at(-1);
-      if (!rule) throw new Error(`"${t}" has no slot rule above it — YES and NO say what a judge's answer means for the rule above`);
+      if (!rule) throw new Error(`"${trimmed}" has no slot rule above it — YES and NO say what a judge's answer means for the rule above`);
       (rule.criteria ??= {})[cm[1] === 'YES' ? 'yes' : 'no'] = cm[2].trim();
       continue;
     }
-    const rm = t.match(/^(!?[A-Z][A-Z0-9-]*!*)\s+(.+)$/);
+    const rm = trimmed.match(RULE_RE);
     if (rm) {
       const intro = ruleIntro(rm[1]);
       if (intro) {
         const cur = out[out.length - 1];
         if (!cur) {
-          throw new Error(`slot rule "${t}" has no slot above it — rules attach to the preceding slot`);
+          throw new Error(`slot rule "${trimmed}" has no slot above it — rules attach to the preceding slot`);
         }
         cur.rules.push(`${intro} ${rm[2].trim()}`);
         cur.rawRules!.push({ keyword: rm[1], text: rm[2].trim() });
-        continue;
       }
     }
     // anything else: skipped silently (no lint by design; MCP validates strict templates)
@@ -212,12 +244,19 @@ function parseSlots(lines: string[]): Slot[] {
  */
 export function parseTemplate(body: string): ParsedTemplate | null {
   const lines = body.split('\n');
+  const roles = freeLineRoles(lines);
   const regions: Record<string, string[]> = {};
   let cur: string | null = null;
   let curIndent = 0;
-  for (const raw of lines) {
-    const mk = raw.match(REGION_RE);
-    if (mk) { cur = mk[2]; curIndent = mk[1].length; regions[cur] = regions[cur] ?? []; continue; }
+  for (const [index, raw] of lines.entries()) {
+    const role = roles[index];
+    // A free block's lines are its content, as written, up to its closer.
+    if (role.role === FREE_ROLE.head) { regions[role.key] = regions[role.key] ?? []; cur = null; continue; }
+    if (role.role === FREE_ROLE.content) { regions[role.key].push(raw); continue; }
+    if (role.role === FREE_ROLE.closer) continue;
+    // SLOTS ends where its indentation does.
+    const mk = REGION_HEAD_RE.exec(raw)?.groups;
+    if (mk) { cur = mk.key; curIndent = mk.margin.length; regions[cur] = regions[cur] ?? []; continue; }
     if (cur) {
       if (raw.trim() === '') { regions[cur].push(''); continue; }
       const ind = (raw.match(/^\s*/) as RegExpMatchArray)[0].length;
@@ -226,37 +265,37 @@ export function parseTemplate(body: string): ParsedTemplate | null {
     }
   }
 
-  const example = regions['EXAMPLE'] ? dedent(regions['EXAMPLE']) : null;
+  const example = regions.EXAMPLE ? dedent(regions.EXAMPLE) : null;
 
-  if (regions['SLOTS']) {
-    const slots = parseSlots(regions['SLOTS']);
+  if (regions.SLOTS) {
+    const slots = parseSlots(regions.SLOTS);
     if (slots.length === 0) return null;
-    const bodyLayout = regions['BODY'] ? dedent(regions['BODY']) : null;
+    const bodyLayout = regions.BODY ? dedent(regions.BODY) : null;
     return { slots, bodyLayout, example, scalar: null };
   }
 
   // Scalar shorthand: a bare TYPE on the header (`TEMPLATE name: TYPE …`) or on
   // the first content line under `TEMPLATE name:` (block form).
-  const decl = scalarDecl(body, lines);
+  const decl = scalarDecl(lines.filter((_line, index) => !READ_BY_NO_ONE.has(roles[index].role)));
   if (decl) {
     const { typePart, desc } = splitDesc(decl);
-    return { slots: [], bodyLayout: null, example, scalar: { typePhrase: typeToPhrase(typePart), description: desc } };
+    return { slots: [], bodyLayout: null, example, scalar: { typePhrase: typeToPhrase(typePart), rawType: typePart, description: desc } };
   }
   return null;
 }
 
-/** Locate a scalar template's bare TYPE declaration, header-inline or first child line. */
-function scalarDecl(body: string, lines: string[]): string | null {
-  const hdr = body.match(/^[ \t]*TEMPLATE\s+[^\s:]+:?[ \t]*(.+)$/m);
+/** Locate a scalar template's bare TYPE declaration, header-inline or first child line — free blocks' content aside. */
+function scalarDecl(lines: string[]): string | null {
+  const hdr = lines.join('\n').match(/^[ \t]*TEMPLATE\s+[^\s:]+:?[ \t]*(.+)$/m);
   if (hdr && looksTyped(hdr[1].trim())) return hdr[1].trim();
   let seenHeader = false;
   for (const raw of lines) {
-    const t = raw.trim();
-    if (t === '' || t.startsWith('#')) continue;
-    if (/^TEMPLATE\b/.test(t)) { seenHeader = true; continue; }
+    const trimmed = raw.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    if (/^TEMPLATE\b/.test(trimmed)) { seenHeader = true; continue; }
     if (!seenHeader) continue;
-    if (REGION_RE.test(raw)) return null; // hit SLOTS/BODY/EXAMPLE before a type → not scalar
-    return looksTyped(t) ? t : null;      // first content line under the header decides
+    if (REGION_HEAD_RE.test(raw)) return null; // hit SLOTS/BODY/EXAMPLE before a type → not scalar
+    return looksTyped(trimmed) ? trimmed : null;      // first content line under the header decides
   }
   return null;
 }
@@ -271,6 +310,9 @@ export interface ExampleRefEntry {
   body: string;
 }
 
+/** A template's EXAMPLE by name: undefined when no such template, null when it has none. */
+export type ExampleOf = (name: string) => string | null | undefined;
+
 /**
  * Resolve `{slug.EXAMPLE}` markers — written by hand in an EXAMPLE region to
  * compose another template's EXAMPLE verbatim instead of hand-copying it
@@ -280,21 +322,25 @@ export interface ExampleRefEntry {
  * since verbatim content is shielded from every post-emit substitution.
  * Throws on an unknown slug, a slug with no EXAMPLE, or a reference cycle.
  */
-function resolveExampleRefs(example: string, templates: ExampleRefEntry[], seen: Set<string>): string {
+function resolveExampleRefs(example: string, exampleOf: ExampleOf, seen: Set<string>): string {
   return example.replace(EXAMPLE_REF_RE, (_m, slug: string) => {
     if (seen.has(slug)) {
       throw new Error(`template EXAMPLE reference "{${slug}.EXAMPLE}" is circular`);
     }
-    const ref = templates.find(t => t.name === slug);
-    if (!ref) {
+    const composed = exampleOf(slug);
+    if (composed === undefined) {
       throw new Error(`template EXAMPLE references unknown shape "${slug}" (no TEMPLATE with this name is imported)`);
     }
-    const parsed = parseTemplate(ref.body);
-    if (!parsed?.example) {
+    if (!composed) {
       throw new Error(`template "${slug}" has no EXAMPLE to compose via "{${slug}.EXAMPLE}"`);
     }
-    return resolveExampleRefs(parsed.example, templates, new Set(seen).add(slug));
+    return resolveExampleRefs(composed, exampleOf, new Set(seen).add(slug));
   });
+}
+
+/** Template `name`'s EXAMPLE with every `{slug.EXAMPLE}` it holds composed in. */
+export function composeExample(example: string, name: string, exampleOf: ExampleOf): string {
+  return resolveExampleRefs(example, exampleOf, new Set([name]));
 }
 
 /**
@@ -308,29 +354,32 @@ function resolveExampleRefs(example: string, templates: ExampleRefEntry[], seen:
  * unresolved verbatim, e.g. in isolated tests).
  */
 export function renderTemplate(body: string, name: string, templates?: ExampleRefEntry[]): string | null {
-  const t = parseTemplate(body);
-  if (!t) return null;
+  const parsed = parseTemplate(body);
+  if (!parsed) return null;
 
   const out: string[] = [];
 
-  if (t.scalar) {
-    const desc = t.scalar.description ? ` — ${t.scalar.description}` : '';
-    out.push(`**${name}** — ${t.scalar.typePhrase}${desc}`);
+  if (parsed.scalar) {
+    const desc = parsed.scalar.description ? ` — ${parsed.scalar.description}` : '';
+    out.push(`**${name}** — ${parsed.scalar.typePhrase}${desc}`);
   } else {
-    const layout = t.bodyLayout ?? t.slots.map(s => `{${s.name}}`).join(' | ');
+    const layout = templateLayout(parsed.bodyLayout, parsed.slots);
     out.push(`Produce **${name}** by filling this layout — replace every \`{slot}\`, keep the rest verbatim:`);
     out.push('', markVerbatim(layout), '');
     out.push('Fields:');
-    for (const s of t.slots) {
-      const opt = s.optional ? ' *(optional)*' : '';
-      const desc = s.description ? ` — ${s.description}` : '';
-      out.push(`- **${s.name}**${opt} — ${s.typePhrase}${desc}`);
-      for (const r of s.rules) out.push(`  - ${r}`);
+    for (const slot of parsed.slots) {
+      const opt = slot.optional ? ' *(optional)*' : '';
+      const desc = slot.description ? ` — ${slot.description}` : '';
+      out.push(`- **${slot.name}**${opt} — ${slot.typePhrase}${desc}`);
+      for (const rule of slot.rules) out.push(`  - ${rule}`);
     }
   }
 
-  if (t.example) {
-    const example = templates ? resolveExampleRefs(t.example, templates, new Set([name])) : t.example;
+  if (parsed.example) {
+    const example = templates ? composeExample(parsed.example, name, slug => {
+      const ref = templates.find(entry => entry.name === slug);
+      return ref ? parseTemplate(ref.body)?.example ?? null : undefined;
+    }) : parsed.example;
     out.push('', '<example>', markVerbatim(example), '</example>');
   }
   return out.join('\n');
@@ -354,7 +403,7 @@ interface ShapeRefCtx {
 export function resolveShapeRefs(text: string, ctx: ShapeRefCtx): string {
   const shapes = ctx.templates;
   return text.replace(SHAPE_REF_RE, (_m, slug: string) => {
-    const shape = shapes.find(s => s.name === slug);
+    const shape = shapes.find(candidate => candidate.name === slug);
     if (!shape) {
       throw new Error(
         `template references unknown shape "${slug}" (no TEMPLATE with this name is imported)`,

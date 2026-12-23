@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { existsSync } from 'fs';
-import { resolve, basename, isAbsolute } from 'path';
-import { BundleContext } from './types.js';
-import { lintFile } from '../lint.js';
-import { ingestRaw, IngestedFile } from '../ingest.js';
+import { existsSync } from 'node:fs';
+import { resolve, basename, isAbsolute } from 'node:path';
+import type { BundleContext } from './types.js';
+import { lintFile, type LintError } from '../lint.js';
+import { ingestRaw, type IngestedFile } from '../ingest.js';
 
 /**
  * Minimal load request shape — replaces the legacy `ImportDirective` once the
@@ -33,13 +33,39 @@ export function allLibraryRoots(ctx: BundleContext): string[] {
 }
 
 /**
+ * The entry already registered under `name` in `collection`, or null: the same
+ * file again is a no-op, another file a collision — reported here, the same way
+ * for every kind.
+ */
+export function alreadyRegistered<T extends { name: string; path: string }>(
+  collection: T[], name: string, path: string, kind: string, line: number,
+  ctx: { lintErrors: LintError[] },
+): T | null {
+  const existing = collection.find(entry => entry.name === name);
+  if (existing && existing.path !== path) {
+    ctx.lintErrors.push({ file: path, line, message: `${kind} name "${name}" collides with already-imported ${kind} at ${existing.path}` });
+  }
+  return existing ?? null;
+}
+
+/**
+ * Resolve the IMPORT lines of a module's text, `path` being the file that
+ * writes them — what it imports, it alone sees. Dynamic import breaks the
+ * cycle with imports.js.
+ */
+export async function processImportsOf(body: string, ctx: BundleContext, path: string): Promise<string> {
+  const { processImports } = await import('./imports.js');
+  return processImports(body, ctx, path);
+}
+
+/**
  * Read a module and lint it, accumulating diagnostics into `ctx`. The single
  * read+lint seam shared by the whole-file ({@link loadImport}) and per-block
  * import paths, so neither can drift on lint options.
  */
 export function readAndLint(path: string, ctx: BundleContext): string {
   const raw = ctx.sources.read(path);
-  ctx.lintErrors.push(...lintFile(path, raw, ctx.lintOptions));
+  ctx.lintErrors.push(...lintFile(path, raw));
   return raw;
 }
 
@@ -83,11 +109,11 @@ export function checkAndRegister(
   ctx: BundleContext,
   missingLabel?: string,
 ): { path: string } | string {
-  const r = resolveImportPath(imp, ctx, missingLabel);
-  if (typeof r === 'string') return r;
-  if (ctx.importedPaths.has(r.path)) return '';
-  ctx.importedPaths.add(r.path);
-  return r;
+  const resolved = resolveImportPath(imp, ctx, missingLabel);
+  if (typeof resolved === 'string') return resolved;
+  if (ctx.importedPaths.has(resolved.path)) return '';
+  ctx.importedPaths.add(resolved.path);
+  return resolved;
 }
 
 export function loadImport(
@@ -95,7 +121,7 @@ export function loadImport(
   ctx: BundleContext,
   missingLabel?: string,
 ): IngestedFile | string {
-  const r = checkAndRegister(imp, ctx, missingLabel);
-  if (typeof r === 'string') return r;
-  return ingestRaw(readAndLint(r.path, ctx), r.path, allLibraryRoots(ctx), ctx.libraries);
+  const registered = checkAndRegister(imp, ctx, missingLabel);
+  if (typeof registered === 'string') return registered;
+  return ingestRaw(readAndLint(registered.path, ctx), registered.path, allLibraryRoots(ctx), ctx.libraries);
 }

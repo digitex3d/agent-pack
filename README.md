@@ -1,8 +1,8 @@
 # agent-pack
 
-**A programming language to orchestrate agents across every harness.**
+**The first language for agent harnesses.** A programming language to orchestrate agents across every harness.
 
-You write your agents, their rules, their answer formats and their teams in `.ap` files. agent-pack compiles them into what each harness reads — Claude Code, Cursor, Junie, `AGENTS.md` — and into one `.apx` per agent: a single file holding the agent's definition and the engine that serves it, read on demand instead of pasted whole into the prompt.
+You write your agents, their rules, their answer formats and their teams in `.ap` files. agent-pack compiles them into what each harness reads — Claude Code, Codex, Cursor, `AGENTS.md` — and into one `.apx` per agent: a single file holding the agent's definition and the engine that serves it, read on demand instead of pasted whole into the prompt.
 
 No runtime, no server: the agents orchestrate themselves, following the flows you wrote.
 
@@ -59,7 +59,7 @@ TEMPLATE finding:
 |---|---|
 | `.agent-pack/apx/<agent>.apx` | The agent: its definition and the engine that serves it, one file, run by Node alone |
 | `.claude/agents/<agent>.md`, `.cursor/rules/<agent>.mdc`, … | What each harness loads — the whole definition, or (`claude-code-apx`) a pointer to the `.apx` |
-| `AGENTS.md` | The project context (from `PROJECT.ap`) and the orchestration: every team, its members and routing |
+| `AGENTS.md` | The orchestration: every team, its members and routing — or, with a main (the root `.ap` file with a `MAIN:` block), the command that prints it and the universal policies |
 | `CLAUDE.md` | One line, `@AGENTS.md`, for harnesses that read their own file |
 | `.agent-pack/compiled/<agent>.ap.json` | The compiled document every output is projected from |
 
@@ -75,7 +75,7 @@ An agent starts once with `node .agent-pack/apx/<agent>.apx start`: a short quiz
 | `refs <id>` | only the links of a block |
 | `find <text>` | the blocks containing the text, with the matching lines |
 | `md` | the whole prompt at once |
-| `<store> <verb> …` | read or write one of the agent's stores |
+| `store <op> <sto-id> …` | read or write one of the agent's stores — `dimension` and `ask` are served the same way: kind, operation, id |
 
 Every reference the apx prints carries the command that fetches it — `Shape your response as \`finding\` [node .agent-pack/apx/web-researcher.apx get tpl-d82fd6de]` — so the agent follows ids, never guesses.
 
@@ -103,33 +103,29 @@ WHEN the task is big:
 
 FLOW simple-task:
     STEP implement the change:
-        BY senior
-        DO implement the change and run the tests
+        DELEGATE implement the change and run the tests BY senior
 
 FLOW complex-task:
     STEP implement end-to-end:
-        BY senior
-        DO implement the change and run the tests
+        DELEGATE implement the change and run the tests BY senior
     STEP review:
-        BY reviewer
-        CONTEXT full
-        DO review the change for duplicated logic
+        DELEGATE review the change for duplicated logic BY reviewer
 ```
 
 The routing and the flows go into `AGENTS.md`, where any harness's main agent reads them and delegates.
 
-A complete team you can bundle as it is — two members, routing, a two-step flow with a context mode and a step shape — is in [`templates/examples/team-example/`](./templates/examples/team-example/).
+A complete team you can bundle as it is — two members, routing, a two-step flow — is in [`templates/examples/team-example/`](./templates/examples/team-example/).
 
 ## The language
 
 | Construct | Purpose |
 |---|---|
 | `AGENT`, `ROLE` | who the agent is: mandate, rules, identity and expertise |
-| `OWNS <globs>` | the files an agent may write; its definition opens with a perimeter warning |
+| `DOMAIN`, `@WITHIN` | regions of the code — the files work within one writes, and those it only reads — and the decorator that puts an agent, a team, a flow or a step within them; an agent's definition opens with a scope warning |
 | `POLICY` | rules every agent that imports them must respect |
 | `TEMPLATE` | a typed answer format — `SLOTS`, `BODY` layout, `EXAMPLE` |
 | `PROCEDURE` | reusable steps, invoked with `RUN` |
-| `FLOW`, `STEP`, `BY`, `CONTEXT` | how a team's members hand work to each other |
+| `FLOW`, `STEP`, `DELEGATE`, `FORK`, `WAIT` | how a team's members hand work to each other |
 | `STORE` | the data an agent keeps between sessions, declared like a schema |
 | `MUST`, `SHOULD`, `NEVER`, `ALWAYS` … | how binding each rule is |
 | `WHEN`, `IF` / `ELSE`, `UNTIL` | conditions and loops |
@@ -138,7 +134,7 @@ A complete team you can bundle as it is — two members, routing, a two-step flo
 | `AS`, `LENS-IN`, `LENS-OUT` | which template an answer — or an incoming request — is shaped as |
 | `IMPORT … FROM @main.<kind>` | reuse blocks from the project library (`library/`) |
 | `VAR`, `SESSION VAR`, `INTO`, `{{name}}` | constants substituted at compile time, and variables the agent fills (`VAR x:`, `DO … INTO x`) and reads back through its apx — private to it, or shared by the session's agents — never secrets |
-| `PLAYBOOK` (`*.playbook.ap`) | one triggered workflow compiled into a harness skill |
+| `SKILL` | an agent the adapter writes as a skill of the harness; an agent `IMPORT`s it, and a `@WITH <skill>` decorator says which work it is for |
 
 The full reference is [docs/reference/language.md](./docs/reference/language.md).
 
@@ -151,7 +147,6 @@ The full reference is [docs/reference/language.md](./docs/reference/language.md)
 ## Requirements
 
 - Node 20 or newer.
-- `make` and a C compiler (gcc or clang): `npm run build` compiles tabeli (`tabeli/`), the engine behind `STORE`s and variables, which works on Linux.
 
 ## Documentation
 
@@ -174,7 +169,6 @@ agent-pack was created by **Giuseppe Federico**.
 - Code: [Apache 2.0](./LICENSE) — keep the [NOTICE](./NOTICE) with any redistribution.
 - Specification: [CC BY-ND 4.0](./LICENSE-spec) — one canonical version.
 - Documentation: [CC BY 4.0](./LICENSE-docs).
-- tabeli (`tabeli/`, the table engine shipped with agent-pack): [MIT](./tabeli/LICENSE).
 - The name: [TRADEMARKS.md](./TRADEMARKS.md). Governance: [GOVERNANCE.md](./GOVERNANCE.md). Citing: [CITATION.cff](./CITATION.cff).
 
 Required attribution for works based on agent-pack: *"Based on the Agent Pack paradigm by Giuseppe Federico (2026)."*

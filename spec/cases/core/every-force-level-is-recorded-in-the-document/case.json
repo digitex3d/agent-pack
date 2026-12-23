@@ -1,0 +1,4 @@
+{
+  "proves": "every force level of every family is recorded in the document with its family and its level, and the document carries the core sentence of each level",
+  "source": "SPECIFICATION.md D11 force level; src/config/force-levels.json"
+}

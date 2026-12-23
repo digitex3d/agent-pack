@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { strict as assert } from 'assert';
+import { strict as assert } from 'node:assert';
 import { applyBodySubstitutions } from '../dist/src/primitives.js';
 import { applyForceLevels } from '../dist/src/forceLevel.js';
 
@@ -27,10 +27,16 @@ const subst = (text, templates = []) =>
 }
 
 {
-  // indentation preserved (e.g. AS inside a flow STEP)
+  // indentation preserved (e.g. AS inside a procedure's WHEN)
   const templates = [{ name: 'spec', refId: 'tpl-2.3' }];
   const out = subst('    AS spec\n', templates);
   assert.equal(out, '    AS `spec` (tpl-2.3)\n', 'leading indent preserved');
+}
+
+{
+  // a DELEGATE's trailing `AS <template>` is the delegation's to read (src/delegation.ts): the line stays as written
+  const templates = [{ name: 'spec', refId: 'tpl-2.3' }];
+  assert.equal(subst('    DELEGATE review it BY bob AS! spec\n', templates), '    DELEGATE review it BY bob AS! spec\n', 'DELEGATE … AS! left to the delegation');
 }
 
 {

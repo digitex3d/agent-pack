@@ -1,45 +1,52 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { existsSync } from 'fs';
-import { resolve, basename, dirname } from 'path';
-import { BundleContext, RoleEntry } from './types.js';
+import { existsSync } from 'node:fs';
+import { resolve, basename, dirname } from 'node:path';
+import type { BundleContext, RoleEntry } from './types.js';
 import { lintFile } from '../lint.js';
-import { checkAndRegister, findInRoots, allLibraryRoots, LoadRequest } from './shared.js';
-import { parseTagsPayload } from '../services/tags.js';
-import { extractPrimitive, unwrapExportFile, liftRoleIdentity } from '../services/text.js';
+import { checkAndRegister, findInRoots, allLibraryRoots, processImportsOf, type LoadRequest } from './shared.js';
+import { parseApplies } from '../services/tags.js';
+import { extractPrimitives, stripPrimitives, unwrapExportFile, liftRoleIdentity, exportedBlocksOf } from '../services/text.js';
+import { parseBlocks } from '../parseBlocks.js';
 import { deslugifyRole } from '../services/role.js';
-import { ingestRaw, unitNameFromPath } from '../ingest.js';
+import { unitNameFromPath } from '../ingest.js';
+import { collapseBlankRuns } from '../regions.js';
 
 const EXTENDS_RE = /^EXTENDS\s+(.+)$/m;
 const ABOUT_RE = /^ABOUT\s+(.+)$/m;
-const TAGS_RE = /^TAGS\s+(.+)$/m;
 const H1_RE = /^#\s+(.+)$/m;
 
-function extractRoleName(body: string, filePath: string): string {
-  const m = body.match(H1_RE);
-  if (m) return m[1].trim();
+/**
+ * A role file's name: its `EXPORT ROLE <name>:` block's, when it has one — a
+ * comment on the first line (`# reviewer — what it does`) describes the file,
+ * it never renames the block; a legacy file without the block is named by its
+ * `# <name>` heading, then by its path.
+ */
+function extractRoleName(raw: string, unwrapped: string, filePath: string): string {
+  const exported = exportedBlocksOf(parseBlocks(raw).blocks)[0]?.name;
+  if (exported) return exported;
+  const match = unwrapped.match(H1_RE);
+  if (match) return match[1].trim();
   return unitNameFromPath(filePath);
 }
 
 function extractAbout(body: string): string | null {
-  const m = body.match(ABOUT_RE);
-  return m ? m[1].trim() : null;
+  const match = body.match(ABOUT_RE);
+  return match ? match[1].trim() : null;
 }
 
 function extractExtends(body: string): string | null {
-  const m = body.match(EXTENDS_RE);
-  return m ? m[1].trim() : null;
+  const match = body.match(EXTENDS_RE);
+  return match ? match[1].trim() : null;
 }
 
 function stripMetadata(body: string): string {
-  return body
+  const stripped = stripPrimitives(body, 'APPLIES')
     .replace(H1_RE, '')
     .replace(ABOUT_RE, '')
     .replace(EXTENDS_RE, '')
-    .replace(TAGS_RE, '')
-    .replace(/^\n+/, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trimEnd();
+    .replace(/^\n+/, '');
+  return collapseBlankRuns(stripped).trimEnd();
 }
 
 /**
@@ -65,18 +72,18 @@ function resolveRoleFile(
   seen.add(absPath);
 
   const raw = ctx.sources.read(absPath);
-  ctx.lintErrors.push(...lintFile(absPath, raw, ctx.lintOptions));
+  ctx.lintErrors.push(...lintFile(absPath, raw));
   // TRANSITIONAL: route the column-0 metadata regexes through the shared EXPORT
   // seam (services/text.ts). unwrapExportFile lifts an `EXPORT ROLE <name>:`
-  // block's children back to indent 0 so ABOUT/TAGS/EXTENDS/H1 land where the
+  // block's children back to indent 0 so ABOUT/APPLIES/EXTENDS/H1 land where the
   // existing regexes read them; a legacy file (no EXPORT block) is returned
   // verbatim, so behaviour is byte-identical. Lint keeps the original `raw`
   // (it has its own block-scoped EXPORT handling).
   const unwrapped = unwrapExportFile(raw);
-  const ownTags = parseTagsPayload(extractPrimitive(unwrapped, 'TAGS') ?? '');
+  const ownTags = parseApplies(extractPrimitives(unwrapped, 'APPLIES')).tags;
   const merged = mergeParent(extractExtends(unwrapped), stripMetadata(unwrapped), absPath, ctx, seen);
   return {
-    name: extractRoleName(unwrapped, absPath),
+    name: extractRoleName(raw, unwrapped, absPath),
     about: extractAbout(unwrapped),
     rules: merged.rules,
     tags: [...new Set([...merged.tags, ...ownTags])],
@@ -85,7 +92,7 @@ function resolveRoleFile(
 
 /** A broken EXTENDS fails the compilation, pointing at the child's EXTENDS line. */
 function extendsError(ctx: BundleContext, childPath: string, message: string): { rules: string; tags: string[] } {
-  const line = ctx.sources.read(childPath).split('\n').findIndex(l => /^\s*EXTENDS\s/.test(l)) + 1;
+  const line = ctx.sources.read(childPath).split('\n').findIndex(sourceLine => /^\s*EXTENDS\s/.test(sourceLine)) + 1;
   ctx.lintErrors.push({ file: childPath, line: line || 1, message });
   return { rules: '', tags: [] };
 }
@@ -116,30 +123,16 @@ function mergeParent(
  * first, the parent's tags returned for the entry.
  */
 export function extendInlineRole(body: string, sourcePath: string, ctx: BundleContext): { body: string; tags: string[] } {
-  const merged = mergeParent(extractExtends(body), body.replace(EXTENDS_RE, '').replace(/\n{3,}/g, '\n\n').trimEnd(), sourcePath, ctx, new Set());
+  const merged = mergeParent(extractExtends(body), collapseBlankRuns(body.replace(EXTENDS_RE, '')).trimEnd(), sourcePath, ctx, new Set());
   return { body: merged.rules, tags: merged.tags };
 }
 
-/** Resolve the rules' own IMPORT directives. Dynamic import breaks the cycle with imports.js. */
-async function processImportsOf(body: string, ctx: BundleContext): Promise<string> {
-  const { processImports } = await import('./imports.js');
-  return processImports(body, ctx);
-}
 
 export async function resolveRole(imp: LoadRequest, ctx: BundleContext): Promise<string> {
-  const r = checkAndRegister(imp, ctx, `role ${basename(imp.path)}`);
-  if (typeof r === 'string') return r;
+  const registered = checkAndRegister(imp, ctx, `role ${basename(imp.path)}`);
+  if (typeof registered === 'string') return registered;
 
-  const resolved = resolveRoleFile(r.path, ctx, new Set());
-
-  // Breadcrumb is taken from the leaf file (the role that was imported).
-  // ingestRaw is the single source of truth for breadcrumb walking and shares
-  // the same library-root + alias resolution as every other importer.
-  const raw = ctx.sources.read(r.path);
-  const ingested = ingestRaw(raw, r.path, allLibraryRoots(ctx), ctx.libraries);
-
-  const breadcrumbTags = ingested.breadcrumb.map(s => `#${s}`);
-  const mergedTags = [...new Set([...breadcrumbTags, ...resolved.tags])];
+  const resolved = resolveRoleFile(registered.path, ctx, new Set());
 
   // Lift EXPERTISE out of the resolved rules: it is part of the role's identity,
   // rendered in the binding agent's `# Identity` block, never in the Roles
@@ -148,7 +141,7 @@ export async function resolveRole(imp: LoadRequest, ctx: BundleContext): Promise
   // The role's IMPORTs — its own and those of the roles it EXTENDS, lifted to
   // column 0 by the unwrap — bring their blocks into the bundle like the
   // agent's own, and leave no line behind in the rules.
-  const identity = liftRoleIdentity(await processImportsOf(resolved.rules, ctx));
+  const identity = liftRoleIdentity(await processImportsOf(resolved.rules, ctx, registered.path));
 
   const entry: RoleEntry = {
     kind: 'role',
@@ -156,9 +149,8 @@ export async function resolveRole(imp: LoadRequest, ctx: BundleContext): Promise
     about: resolved.about,
     body: identity.rules,
     path: imp.path,
-    tags: mergedTags,
-    breadcrumb: ingested.breadcrumb,
-    breadcrumbSegments: ingested.breadcrumbSegments,
+    tags: resolved.tags,
+    scopes: [],
     role: deslugifyRole(resolved.name),
     expertise: identity.expertise ?? undefined,
   };

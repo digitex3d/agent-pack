@@ -3,14 +3,15 @@
 /**
  * A block in its own library file compiles like the same block written in the
  * agent's file: a procedure's LENS-IN, a bare ELSE in a role's WHEN, a role's
- * IMPORTs. And a team's flows render the reads of its vars.ap in AGENTS.md.
+ * IMPORTs. And a team's flows render the reads of the variables they import in AGENTS.md.
  */
-import { strict as assert } from 'assert';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
+import { strict as assert } from 'node:assert';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { teamSource } from './helpers/team.mjs';
 
-const { lintProcedure, lintRole } = await import('../dist/src/lint.js');
+const { lintProcedure, lintRole, lintFile } = await import('../dist/src/lint.js');
 const { bundleAgentObject } = await import('../dist/src/compiler/index.js');
 const { buildOrchestrationContent } = await import('../dist/src/orchestrationSection.js');
 const { apxPath } = await import('../dist/src/apx/paths.js');
@@ -26,19 +27,20 @@ try {
   const procedure = ['EXPORT PROCEDURE p:', '    ABOUT    do p', '    LENS-IN  inp', '    DO       answer'].join('\n');
   assert.deepEqual(lintProcedure('procedures/p.ap', procedure).map(e => e.message), [], 'LENS-IN in a procedure file');
 
-  // --- A role file takes a bare ELSE under its WHEN's IF ---
+  // --- A role file takes an ELSE under its WHEN's IF ---
   const role = [
-    'EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked to x:', '        IF  the input is empty',
-    '          DO  ask for input', '        ELSE', '          DO  answer',
+    'EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked to x:', '        IF  the input is empty:',
+    '          DO  ask for input', '        ELSE:', '          DO  answer',
   ].join('\n');
-  assert.deepEqual(lintRole('roles/r.ap', role).map(e => e.message), [], 'bare ELSE in a role file');
-  const orphan = ['EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked to x:', '        DO  answer', '        ELSE', '          DO  ask'].join('\n');
-  assert.ok(lintRole('roles/r.ap', orphan).some(e => /ELSE must follow an IF/.test(e.message)), 'an ELSE without its IF still fails');
+  assert.deepEqual(lintRole('roles/r.ap', role).map(e => e.message), [], 'ELSE in a role file');
+  const orphan = ['EXPORT ROLE r:', '    ABOUT  a role', '    WHEN asked to x:', '        DO  answer', '        ELSE:', '          DO  ask'].join('\n');
+  // Where an ELSE stands is the vocabulary check's, which lintFile runs on every file kind.
+  assert.ok(lintFile('roles/r.ap', orphan).some(e => /ELSE must follow an IF/.test(e.message)), 'an ELSE without its IF still fails');
 
   // --- A role's IMPORTs bring their blocks in, and leave no line behind ---
   const lib = join(tmp, 'library');
-  write(join(lib, 'templates', 'comp.ap'), ['EXPORT TEMPLATE comp:', '    ABOUT  a component', '    SLOTS:', '        name  text  the name', '    BODY:', '        name: {name}']);
-  write(join(lib, 'policies', 'pol.ap'), ['EXPORT POLICY pol:', '    ABOUT   a policy', '    ALWAYS  be careful']);
+  write(join(lib, 'templates', 'comp.ap'), ['EXPORT TEMPLATE comp:', '    ABOUT  a component', '    SLOTS:', '        name  text  the name', '    BODY:', '        name: {name}', '    :BODY']);
+  write(join(lib, 'policies', 'pol.ap'), ['EXPORT POLICY pol:', '    ABOUT   a policy', '    APPLIES universal', '    ALWAYS  be careful']);
   write(join(lib, 'roles', 'builder.ap'), [
     'IMPORT comp FROM @main.templates', '', 'EXPORT ROLE builder:', '    ABOUT   a builder',
     '    IMPORT pol FROM @main.policies', '    ALWAYS  answer as comp',
@@ -58,18 +60,40 @@ try {
 
   // --- A team's flows render its constants and variables in AGENTS.md ---
   const team = join(tmp, 'teams', 't');
-  write(join(team, 'vars.ap'), ['VAR source-url = https://example.org/data', 'SESSION VAR notes']);
-  write(join(team, 'flows.ap'), [
-    'ABOUT  a team', '', 'WHEN asked to fetch:', '    RUN fetch', '',
-    'FLOW fetch:', '    STEP fetch the source:', '        BY m', '        DO download {{source-url}} into {{notes}}',
-  ]);
+  write(join(lib, 'vars', 't.ap'), ['EXPORT VAR source-url = https://example.org/data', 'EXPORT SESSION VAR notes']);
+  write(join(team, 't.ap'), teamSource('t', ['m'], [
+    'IMPORT source-url, notes FROM @main.vars', '', 'ABOUT  a team', '', 'WHEN asked to fetch:', '    RUN fetch', '',
+    'FLOW fetch:', '    STEP fetch the source:', '        DELEGATE download {{source-url}} into {{notes}} BY m',
+  ]));
   write(join(team, 'm.ap'), ['EXPORT AGENT m AS mr:', '    ABOUT  a member', '', 'ROLE mr:', '    ABOUT   a member', '    ALWAYS  be exact']);
   const { content } = await buildOrchestrationContent({
     cwd: tmp, standaloneAgentsDir: join(tmp, 'standalone'), teamsDir: join(tmp, 'teams'), libraryRoots: [lib], libraries: { '@main': lib },
   });
   assert.ok(content.includes('download https://example.org/data'), "a constant's read is its value");
-  assert.ok(content.includes(`\`notes\` (read its value: \`node ${apxPath('m')} get notes\`)`), "a variable's read says how to read it");
+  assert.ok(content.includes(`\`notes\` (read its value: \`node ${apxPath('t')} get notes\`)`), "a variable's read says how to read it — through the team, whose document holds it");
   assert.ok(!content.includes('{{'), 'no read left as written');
+
+  // --- Each team's imports are its own: two teams, one name, two modules — no collision ---
+  const other = join(tmp, 'teams', 'u');
+  write(join(lib, 'more', 'u.ap'), ['EXPORT SESSION VAR notes']);
+  write(join(other, 'u.ap'), teamSource('u', ['n'], [
+    'IMPORT notes FROM @main.more', '', 'ABOUT  another team', '', 'WHEN asked to note:', '    RUN note', '',
+    'FLOW note:', '    STEP note it:', '        DELEGATE keep {{notes}} BY n',
+  ]));
+  write(join(other, 'n.ap'), ['EXPORT AGENT n AS nr:', '    ABOUT  a member', '', 'ROLE nr:', '    ABOUT   a member', '    ALWAYS  be exact']);
+  const both = (await buildOrchestrationContent({
+    cwd: tmp, standaloneAgentsDir: join(tmp, 'standalone'), teamsDir: join(tmp, 'teams'), libraryRoots: [lib], libraries: { '@main': lib },
+  })).content;
+  assert.ok(both.includes(`\`notes\` (read its value: \`node ${apxPath('t')} get notes\`)`) && both.includes(`\`notes\` (read its value: \`node ${apxPath('u')} get notes\`)`),
+    'each team reads its own `notes`, through its own apx');
+
+  // --- A team shares constants and SESSION variables: a private one would be each member's own ---
+  write(join(lib, 'more', 'own.ap'), ['EXPORT VAR mine']);
+  write(join(other, 'u.ap'), teamSource('u', ['n'], ['IMPORT notes FROM @main.more', 'IMPORT mine FROM @main.more', '', 'ABOUT  another team', '', 'WHEN asked to note:', '    RUN note', '',
+    'FLOW note:', '    STEP note it:', '        DELEGATE keep {{notes}} BY n']));
+  await assert.rejects(buildOrchestrationContent({
+    cwd: tmp, standaloneAgentsDir: join(tmp, 'standalone'), teamsDir: join(tmp, 'teams'), libraryRoots: [lib], libraries: { '@main': lib },
+  }), /u\.ap:2 {2}IMPORT mine: `mine` is a private variable — each member would have its own/);
 
   console.log('Library unit tests passed.');
 } finally {

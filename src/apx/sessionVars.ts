@@ -5,17 +5,18 @@
  * behind the record of every `apx check`.
  *
  * The apx is the only way to a variable; how its values are kept is this
- * module's business alone. Today, under the session's folder of the state
- * directory: one tabeli table of SESSION variables, shared by every agent of
- * the project, one table of private variables per agent, and one table of the
- * checks the session's agents ran. Nothing else knows these files, nor
- * tabeli's verbs — the grammar, the compiler and the prompts only ever say
- * `get`, `set` and `check`.
+ * module's business alone. Today, as engine stores (engineStores.ts) under
+ * the session's folder of the state directory, reached through the store
+ * API like every other store: one of SESSION variables, shared by every
+ * agent of the project, one of private variables per agent, one of the
+ * checks the session's agents ran, one of the pieces they had carried out.
+ * Nothing else knows these files — the grammar, the compiler and the prompts
+ * only ever say `get`, `set` and `check`.
  */
-import { join } from 'path';
-import { STATE_DIR } from './paths.js';
-import { openTable, queryTable, runTable, tabeliVersionError, upsertBy } from './tabeli.js';
+import type { Collection, Doc, Filter } from '../storeDrivers/types.js';
 import type { VarScope } from '../vars.js';
+import { checksStore, engineStore, executorsStore, varsStore } from './engineStores.js';
+import { checkWrite, open, type OpenStore, type StoreSpec } from './stores.js';
 
 /** What a write records beside the value: its template (or '') and the agent that wrote it. */
 export interface VarWrite {
@@ -52,7 +53,7 @@ export interface CheckRecord {
 export interface ExecutorRecord {
   exe: string;
   executor: number;
-  /** Who carried it out: the delegate's name, or `program`. Never `by`: tabeli keeps that word for a write's author. */
+  /** Who carried it out: the delegate's name, or `program`. */
   who: string;
   fingerprint: string;
   outcome: 'answered' | 'ran' | 'refused' | 'timeout' | 'broken';
@@ -79,35 +80,50 @@ export interface SessionVars {
   answers(exe: string): boolean[];
 }
 
-/**
- * The variables `agent` sees in one session of a project. A table is opened —
- * created on first use by `engine`, the apx's tabeli — when first used.
- */
-export function openSessionVars(projectRoot: string, sessionId: string, agent: string, engine: string | undefined): SessionVars {
-  const dir = join(projectRoot, STATE_DIR, sessionId);
-  const files: Record<VarScope | 'checks' | 'executors', string> = {
-    session: join(dir, 'session.tbl'), private: join(dir, 'private', `${agent}.tbl`), checks: join(dir, 'checks.tbl'),
-    executors: join(dir, 'executors.tbl'),
-  };
-  const table = (kind: VarScope | 'checks' | 'executors'): string => {
-    // A table runs its own engine: it too must keep a value's bytes.
-    const error = openTable(files[kind], engine) ?? tabeliVersionError(files[kind], ['help'], `upgrade it: ${engine ?? 'tabeli'} upgrade ${files[kind]}`);
-    if (error) throw new Error(`${kind === 'checks' || kind === 'executors' ? kind : 'variables'}: ${error}`);
-    return files[kind];
-  };
-  const added = (run: { status: number | null; error?: Error; stderr: string; stdout: string }): void => {
-    if (run.status !== 0) throw new Error(`${run.error?.message ?? `${run.stderr}${run.stdout}`}`.trim());
-  };
+const is = (field: string, value: string): Filter => ({ field, value, op: '=' });
+
+/** A record as the store keeps it: numbers as numbers, the rest text, an empty or absent field left out. */
+function docOf(record: object): Doc {
+  return Object.fromEntries(Object.entries(record)
+    .filter(([, value]) => value !== undefined && value !== '')
+    .map(([key, value]) => [key, typeof value === 'number' ? value : String(value)]));
+}
+
+/** The engine's driver answers at once; a promise here would be a driver mix-up. */
+function sync<T>(value: T | Promise<T>): T {
+  if (value instanceof Promise) throw new Error("the engine's tables need a driver that answers synchronously");
+  return value;
+}
+
+/** One engine store of the session: opened once, every write checked against its slots. */
+function table(store: OpenStore): { put(doc: Doc): void; get(key: string): Doc | null; find(filters: Filter[]): Doc[] } {
+  let opened: Collection | null = null;
+  const collection = (): Collection => opened ??= sync(open(store));
   return {
-    read: (name, scope) => queryTable(table(scope), [`name=${name}`])[0]?.value ?? null,
-    write: (name, scope, record) => added(upsertBy(table(scope), 'name', name, [`value=${record.value}`, `type=${record.type}`, `by=${record.by}`]).run),
-    record: check => added(runTable(table('checks'), ['a', `agent=${agent}`, ...Object.entries(check).map(([k, v]) => `${k}=${v}`)])),
-    checks: cnd => queryTable(table('checks'), [`cnd=${cnd}`, `agent=${agent}`]).map(r => ({
-      cnd: r.cnd, level: Number(r.level), round: Number(r.round), fingerprint: r.fingerprint ?? '', model: r.model ?? '',
-      p: r.p ?? '', threshold: Number(r.threshold), outcome: r.outcome === 'open' ? 'open' : 'closed', at: r.at ?? '',
+    put: doc => { checkWrite(store, doc, true); sync(collection().put(doc)); },
+    get: key => sync(collection().get(key)),
+    find: filters => sync(collection().find(filters)),
+  };
+}
+
+const str = (value: unknown): string => value === undefined ? '' : String(value);
+
+/** The variables `agent` sees in one session of a project; a store's file is created when first written. */
+export function openSessionVars(projectRoot: string, sessionId: string, agent: string): SessionVars {
+  const at = (spec: StoreSpec) => table(engineStore(projectRoot, sessionId, agent, spec));
+  const vars: Record<VarScope, ReturnType<typeof table>> = { session: at(varsStore('session')), private: at(varsStore(`private/${agent}`)) };
+  const checks = at(checksStore);
+  const executors = at(executorsStore);
+  return {
+    read: (name, scope) => { const doc = vars[scope].get(name); return doc ? str(doc.value) : null; },
+    write: (name, scope, record) => vars[scope].put(docOf({ name, ...record })),
+    record: check => checks.put(docOf({ agent, ...check })),
+    checks: cnd => checks.find([is('cnd', cnd), is('agent', agent)]).map(record => ({
+      cnd: str(record.cnd), level: Number(record.level), round: Number(record.round), fingerprint: str(record.fingerprint), model: str(record.model),
+      p: str(record.p), threshold: Number(record.threshold), outcome: record.outcome === 'open' ? 'open' : 'closed', at: str(record.at),
     })),
-    executed: record => added(runTable(table('executors'), ['a', `agent=${agent}`, ...Object.entries(record).map(([k, v]) => `${k}=${v}`)])),
-    answers: exe => queryTable(table('executors'), [`exe=${exe}`, `agent=${agent}`])
-      .filter(r => r.holds === 'true' || r.holds === 'false').map(r => r.holds === 'true'),
+    executed: record => executors.put(docOf({ agent, ...record, ...(record.holds === undefined ? {} : { holds: String(record.holds) }) })),
+    answers: exe => executors.find([is('exe', exe), is('agent', agent)])
+      .filter(record => record.holds === 'true' || record.holds === 'false').map(record => record.holds === 'true'),
   };
 }

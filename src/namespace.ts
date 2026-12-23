@@ -14,7 +14,7 @@
  * without ad-hoc string slicing.
  */
 
-import { dirname, resolve, relative, sep } from 'path';
+import { dirname, resolve, relative, sep } from 'node:path';
 
 /**
  * Build the alias-qualified dotted namespace for a file from its path.
@@ -32,7 +32,7 @@ export function buildNamespace(
 ): string {
   const leafDir = dirname(resolve(filePath));
   const roots = Array.isArray(libraryRoot) ? libraryRoot : [libraryRoot];
-  const resolvedRoots = roots.map(r => resolve(r));
+  const resolvedRoots = roots.map(rootPath => resolve(rootPath));
 
   const rootAlias = new Map<string, string>();
   if (libraries) {
@@ -41,7 +41,7 @@ export function buildNamespace(
     }
   }
 
-  const root = resolvedRoots.find(r => !relative(r, leafDir).startsWith('..'));
+  const root = resolvedRoots.find(candidate => !relative(candidate, leafDir).startsWith('..'));
   if (!root) return '';
 
   const rel = relative(root, leafDir);
@@ -55,7 +55,7 @@ export interface ParsedNamespace {
   alias: string | null;
   /**
    * The first path segment after the prefix — corresponds to the kind folder
-   * (e.g. `policies`, `playbooks`, `procedures`).
+   * (e.g. `policies`, `skills`, `procedures`).
    */
   kind: string;
   /**

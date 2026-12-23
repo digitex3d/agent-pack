@@ -13,14 +13,15 @@ export default {
 
 | Key | Default | |
 |---|---|---|
-| `adapters` | `[]` | the harnesses to write for — built-in names (`'claude-code'`, `'claude-code-apx'`, `'cursor'`, `'junie'`) or adapter objects. See [Adapters](/guide/adapters) |
+| `adapters` | `[]` | the harnesses to write for — built-in names (`'claude-code'`, `'claude-code-apx'`, `'codex'`, `'cursor'`, `'opencode'`), a built-in with its options (`{ name: 'opencode', models: { cheap: '…' } }`), or adapter objects. See [Adapters](/guide/adapters) |
+| `adapters[].models` | per adapter | the model of each `BUDGET` tier on that harness — `{ cheap, moderate, costly }`, any of them; `claude-code` maps haiku, sonnet, opus unless set; the others map none. See [Models](/guide/adapters#models) |
 | `agentsDir` | `agents` | where agents are discovered — every `.ap` file holding an `EXPORT AGENT` block |
 | `teamsDir` | `agents/teams` | where teams live — one folder per team |
 | `libraryRoot` | `library` | the project library, reached as `@main` |
 | `sharedLibraries` | `[]` | more libraries, each reached by its own alias — see below |
 | `bundle.runtime` | `true` | open every agent definition with the agent-pack introduction |
 | `bundle.apxCompress` | `false` | store the apx data gzipped instead of as compact JSON |
-| `lint.maxLineLength` | `120` | longest line accepted in a `.ap` file |
+| `lint.maxLineLength` | `180` | longest line accepted in a `.ap` file |
 | `judge` | absent | turns on the judge phase — see below; absent, everything compiles as before |
 | `judge.adapter` | `'jev'` | the judge — a built-in name (`'jev'`) or a judge object `{ type: 'judge', name, ask }` |
 | `judge.threshold` | `0.5` | a check answered below this probability is reported |
@@ -29,24 +30,27 @@ export default {
 | `judge.concurrency` | `8` | requests in flight at most |
 | `checks` | absent | the judge of [checked conditions](/reference/language#checked-conditions) while the agent works — see below; absent, `IF!` reads as `IF` (a warning) and `IF!!` fails |
 | `checks.adapter` | `'jev'` | the judge — a built-in name (`'jev'`) or a judge object `{ type: 'judge', name, ask }` |
-| `checks.threshold` | `0.7` | a condition answered at or above this probability is open; below, closed |
-| `checks.rounds` | `3` | how many closed answers in a row a checked `UNTIL` takes before it stops — an `UNTIL*` or `UNTIL**` too |
-| `delegate.default` | `'quick'` | the agent an `ASK` line without `BY` is handed to — see below |
+| `checks.threshold` | `0.7` | a condition answered at or above this probability is open; below, closed. A loop's round limit is no config key: each `UNTIL` a judge, a delegate or a program ends writes its own `MAX <n>` ([Rounds](/reference/language#rounds)) |
+| `domains.in` | `0.8` | a file a judge answers at or above this probability belongs to the [domain formula](/reference/language#domain) |
+| `domains.out` | `0.2` | at or below this probability it does not; between the two, under `WRITES!`/`READS!`, the agent decides — `out` must be below `in` |
+| `wait.max` | `'30m'` | how long a [`WAIT`](/reference/language#flow) waits at most when it writes no `MAX` — a duration: `90s`, `10m`, `2h`; at the limit the lead decides for what is still running |
+| `mark.max` | `20` | how many zones a [`MARK`](/reference/language#flow) binds at most when it writes no `MAX` — a whole number ≥ 1; past it `contract mark` refuses the zone |
+| `delegate.default` | `'quick'` | the agent a `DELEGATE` line without `BY` is handed to — see below |
 | `delegate.models` | `{}` | the model each agent runs on, by agent name — see below |
 
 ## Judge
 
-With a `judge` key, `bundle` and `bundle all` run a judge phase: a model checks that the `.ap` code is well written. A rule is a `TEMPLATE` tagged `#judge` — its `BODY` layout names the lines it applies to (`DO {action}` → every `DO` line), each slot rule is a check, `MUST` an error and `SHOULD` a warning. A rule may also be negative — `NEVER`, `MUST-NOT` an error, `SHOULD-NOT` a warning: the judge is asked directly whether the line does it. `YES` and `NO` lines under a slot rule say what a yes and a no mean; `EXAMPLE` lines written `<line> → <verdict>` are reference examples, sent with every line. A tag narrows a rule to the lines of one [executor](/reference/language#executors):
+With a `judge` key, `bundle` and `bundle all` run a judge phase: a model checks that the `.ap` code is well written. A rule is a `TEMPLATE` tagged `#judge` — its `BODY` layout names the lines it applies to (`DO {action}` → every `DO` line; `{keyword} {action}` with `keyword: ENUM[DO, MUST, ALWAYS]` → the lines of each keyword, one rule for many — that slot takes no rule of its own), each slot rule is a check, `MUST` an error and `SHOULD` a warning. A rule may also be negative — `NEVER`, `MUST-NOT` an error, `SHOULD-NOT` a warning: the judge is asked directly whether the line does it. `YES` and `NO` lines under a slot rule say what a yes and a no mean; `EXAMPLE` lines written `<line> → <verdict>` are reference examples, sent with every line. The layout starts with the keyword lines are stored under, or the rule fails to load: `ALWAYS {rule}`, not `NEVER {rule}` (a `NEVER` line is an `ALWAYS` line); `WHEN {x}`, not `ON-INVOKE`; never a block's own line such as `ABOUT`, `FOR`, `EACH` or `AS`, which no body line starts with. A tag narrows a rule to the lines of one [executor](/reference/language#executors):
 
 | Tag | The rule judges |
 |---|---|
-| `#executed` | the lines a delegate or a program carries out — `ASK` lines, starred conditions, the body of a starred procedure, every section of a `COMPUTE` block; never a `RUN` |
+| `#executed` | the lines a delegate or a program carries out — `DELEGATE` lines, starred conditions, the body of a starred procedure, every section of a `COMPUTE` block; never a `RUN` |
 | `#program` | only what a program carries out |
 | `#agent` | only what the agent carries out itself |
 
 A rule tagged `#executed` or `#program` may lay out `{line}` alone: it then judges every line of its scope, whatever its keyword.
 
-The builtin library ships six rules. Three check every `DO` line: `judge-do-line` (exactly one imperative verb), `judge-do-condition` (no condition inside the line — write it as an `IF` with the `DO` under it) and `judge-do-force` (no word of force inside the line — write it with its primitive: `NEVER`, `ALWAYS`, `MUST`, …). Three check who does what: `judge-executed-inputs` (`#executed`, an error — the line relies on no information beyond its inputs and its own words: a delegate or a program receives nothing else), `judge-program-vague` (`#program`, an error — the line leaves the programmer nothing to guess: a rounding without its mode, a limit in words, a tie without a rule) and `judge-compute-suggestion` (`#agent`, a warning — a `DO` line that is a plain calculation is better a `COMPUTE`).
+The builtin library ships six rules. Three check every `DO` line an author wrote: `judge-do-line` (exactly one imperative verb), `judge-do-condition` (no condition inside the line — write it as an `IF` with the `DO` under it) and `judge-do-force` (no word of force inside the line — write it with its primitive: `NEVER`, `ALWAYS`, `MUST`, …). Three check who does what: `judge-executed-inputs` (`#executed`, an error — the line relies on no information beyond its inputs and its own words: a delegate or a program receives nothing else), `judge-program-vague` (`#program`, an error — the line leaves the programmer nothing to guess: a rounding without its mode, a limit in words, a tie without a rule) and `judge-compute-suggestion` (`#agent`, a warning — a `DO` line that is a plain calculation is better a `COMPUTE`).
 
 ```javascript
 export default {
@@ -67,7 +71,7 @@ Only a judge that cannot be reached, times out, or has no key or a rejected one 
 
 ## Delegate
 
-The `delegate` key says who answers an `ASK` line without `BY` (see [Executors](/reference/language#executors)), and which model each agent runs on — the `.ap` source never names a model:
+The `delegate` key says who answers a `DELEGATE` line without `BY` (see [Executors](/reference/language#executors)), and which model each agent runs on — the `.ap` source never names a model, only a `BUDGET` tier:
 
 ```javascript
 export default {
@@ -75,7 +79,7 @@ export default {
 };
 ```
 
-`default` is an agent of the project, or `quick`, the builtin delegate (the default). `models` maps an agent's name to a model of its harness; with Claude Code it becomes the agent's `model:` — `quick` runs on `haiku` unless set here, every other agent on `inherit`.
+`default` is an agent of the project, or `quick`, the builtin delegate (the default). `models` maps an agent's name to a model of its harness; with Claude Code it becomes the agent's `model:` — `quick` runs on `haiku` unless set here, every other agent on `inherit`. An agent that declares a [`BUDGET`](/reference/language#agent) tier runs on that tier's model instead — the one its adapter maps the tier to (`adapters: [{ name, models }]`, see [Models](/guide/adapters#models)). Delegated to another harness (`BY opencode:<agent>`), an agent runs on the model its tier maps to on that harness; `delegate.models` names models of one harness, and is not carried over.
 
 ## Libraries
 
@@ -86,7 +90,7 @@ IMPORT security FROM @main.policies
 IMPORT review-report FROM @main.templates.review
 ```
 
-`@main.<kind>[.<folder>…]` points at `<libraryRoot>/<kind>/[<folder>/…]`. The kinds are the plural folder names: `policies`, `roles`, `templates`, `procedures`, `playbooks`, `flows`, `stores`.
+`@main.<kind>[.<folder>…]` points at `<libraryRoot>/<kind>/[<folder>/…]`. The kinds are the plural folder names: `policies`, `roles`, `templates`, `procedures`, `skills`, `flows`, `stores`. `@harness.skills` is reserved: it names the skills the harness provides itself.
 
 A shared library is a local folder reached by an alias of your choice:
 
@@ -111,35 +115,34 @@ Two aliases are reserved: `@user`, the global library in `~/.agent-pack` (see be
 
 ## Project context
 
-A `PROJECT.ap` at the project root holds the rules every agent working on the project follows. `bundle all` compiles it into the `project` block of `AGENTS.md`:
+The project's main is the `.ap` file at the project root that holds a `MAIN:` block; the file's name is the executable's. It holds the rules every agent working on the project follows, and lists the teams and standalone agents the project holds. `bundle all` compiles it into its apx, `.agent-pack/apx/<main>.apx`, which prints it all on `start` — its rules and the orchestration of what it lists. `AGENTS.md` keeps only what boots it: its name, that command, and its universal policies. See [Language → MAIN](/reference/language#main):
 
 ```
-# Project Rules
-
-ABOUT  always-on rules for this project
+# orfeo
 
 IMPORT security FROM @main.policies
+
+MAIN:
+    ABOUT   always-on rules for this project
+    TEAMS   dev
+    MEMBER  designer
 ```
 
-## vars.ap
+`PROJECT.ap` is gone: a project that still has one fails the build, with the rewrite.
 
-A `vars.ap` declares [variables](/reference/language#variables) for the agents below it, at three levels: the project root, a team's folder, an agent's folder (a team member's folder is its team's). It holds only `VAR` lines:
+## Variables
+
+Variables have no configuration file. A shared one — a constant, or a `SESSION` hand-off — is exported by a module of the library, conventionally `agents/library/vars/<team>.ap`, and imported by every agent that uses it:
 
 ```
-VAR board = Product                        # a constant — any level
-SESSION VAR plan AS implementation-plan    # shared by the session's agents — a team's or the project's vars.ap
-VAR draft                                  # private to one agent — the agent's own vars.ap
+# agents/library/vars/delivery.ap
+EXPORT VAR board = Product
+EXPORT SESSION VAR plan AS implementation-plan
 ```
 
-| Level | Constants | `SESSION VAR` | private `VAR` |
-|---|---|---|---|
-| project root | yes | yes | no |
-| team folder | yes | yes | no |
-| agent folder | yes | no | yes |
+Every agent also has the constant `name`, its own name. How variables are exported, imported, assigned and read is in [Language → Variables](/reference/language#variables).
 
-A constant at a deeper level overrides the same one above it: agent over team over project. Every agent also has the constant `name`, its own name. How variables are assigned and read, and what their scopes mean, is in [Language → Variables](/reference/language#variables).
-
-Never put secrets in `vars.ap`: constants are compiled into the agent's output. Tools read secrets from the environment.
+Never put secrets in a constant: constants are compiled into the agent's output. Tools read secrets from the environment.
 
 ## Checks
 
@@ -148,7 +151,7 @@ The `checks` key names the judge of [checked conditions](/reference/language#che
 ```js
 export default {
   adapters: ['claude-code'],
-  checks: { adapter: 'jev', threshold: 0.7, rounds: 3 },
+  checks: { adapter: 'jev', threshold: 0.7 },
 };
 ```
 

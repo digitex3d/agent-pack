@@ -1,20 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { mkdirSync, writeFileSync } from 'fs';
-import { resolve, dirname, relative, sep } from 'path';
-import { loadConfig, Config, libraryRoots as libraryRootsOf, librariesAliasMap, BUILTIN_LIBRARY_ROOT } from '../config.js';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { resolve, dirname, relative, sep } from 'node:path';
+import { loadConfig, type Config, libraryRoots as libraryRootsOf, librariesAliasMap, BUILTIN_LIBRARY_ROOT, packageInfo } from '../config.js';
 import { AdapterRegistry } from '../adapter-registry.js';
-import { AdapterCtx, AdapterPlugin, EmittedFile } from '../../adapters/types.js';
-import { bundleAndEmit } from '../bundlers/run.js';
+import type { AdapterCtx, AdapterPlugin, EmittedFile } from '../../adapters/types.js';
+import { agentArtifacts, bundleAndEmit, compiledFile, unitDocument } from '../bundlers/run.js';
+import { corpusOf, withCorpus } from '../dashboard.js';
+import { ApDocument } from '../apdoc/document.js';
+import { FORMULAS, fill } from '../formulas.js';
 import { orphanPrograms } from '../executor.js';
-import { emitProjectContext, ensureProjectPointers, AGENTS_MD, PROJECT_SOURCE } from '../projectContext.js';
-import { ensureOrchestrationSection } from '../orchestrationSection.js';
+import { emitProjectContext, ensureProjectPointers, AGENTS_MD } from '../projectContext.js';
+import { readMainFile } from '../services/mainMetadata.js';
+import { ensureOrchestrationSection, buildOrchestrationContent, type OrchestrationSectionResult } from '../orchestrationSection.js';
+import { removeMdBlock } from '../services/mdBlock.js';
 import { discoverAgentsByWalk } from '../agentDiscovery.js';
-import { standaloneDir } from '../services/teamMetadata.js';
+import { standaloneDir, teamNamesUnder } from '../services/teamMetadata.js';
 import { openJudgeRun, finishJudgeRun, type JudgeRun } from '../judge/phase.js';
+import { documentDefHashes, removeStaleCaches } from '../apx/dimensions.js';
+import { readCompiled } from '../apx/compiled.js';
+import { reporter, useReporter, plainReporter } from '../report.js';
+import { prettyReporter } from '../../reporters/pretty/index.js';
+import { banner } from '../../reporters/pretty/logo.js';
+import { colorOn } from '../../adapters/acp/ansi.js';
+import { apxPath, binPath } from '../apx/paths.js';
+import { unitApxFiles } from '../apx/write.js';
+import type { UnitSection } from '../apx/payload.js';
+import { buildExecutable, bunInstalled } from './executable.js';
 
 /**
- * CLI command: parse args, build a bundle (agent or playbook), optionally
+ * CLI command: parse args, build a bundle (agent or skill), optionally
  * apply an adapter, then materialize via the bundle's emitter. The compilation
  * itself lives in `src/compiler` — this is the thin CLI wrapper over it.
  */
@@ -25,28 +40,48 @@ export async function bundle(args: string[]): Promise<void> {
   let adapterName: string | null = null;
   let outputDir: string | null = null;
   let watch = false;
+  let executable = false;
+  let target: string | null = null;
 
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--adapter' && args[i + 1]) adapterName = args[++i];
-    else if (args[i] === '--out' && args[i + 1]) outputDir = args[++i];
-    else if (args[i] === '--watch') watch = true;
-    else if (args[i] === '--apx-compress') config.bundle.apxCompress = true;
-    else if (args[i] === '--no-apx-compress') config.bundle.apxCompress = false;
-    else if (args[i] === '--no-judge') config.judge = null;
-    else if (args[i] === '--judge-strict') { if (config.judge) config.judge.offline = 'error'; }
-    else if (args[i] === '--config') i++;
-    else if (!args[i].startsWith('--') && !source) source = args[i];
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] === '--adapter' && args[index + 1]) adapterName = args[++index];
+    else if (args[index] === '--executable') executable = true;
+    else if (args[index] === '--target' && args[index + 1]) target = args[++index];
+    else if (args[index] === '--out' && args[index + 1]) outputDir = args[++index];
+    else if (args[index] === '--watch') watch = true;
+    else if (args[index] === '--apx-compress') config.bundle.apxCompress = true;
+    else if (args[index] === '--no-apx-compress') config.bundle.apxCompress = false;
+    else if (args[index] === '--no-judge') config.judge = null;
+    else if (args[index] === '--judge-strict') { if (config.judge) config.judge.offline = 'error'; }
+    else if (args[index] === '--config') index++;
+    else if (!args[index].startsWith('--') && !source) source = args[index];
   }
+  useReporter(chooseReporter(args));
+  const report = reporter();
 
   if (!source) {
-    console.error('Usage:');
-    console.error('  agent-pack bundle <name|path> [--adapter <name>] [--out <dir>] [--apx-compress|--no-apx-compress] [--no-judge|--judge-strict]');
-    console.error('  agent-pack bundle all       [--adapter <name>] [--out <dir>] [--watch] [--apx-compress|--no-apx-compress] [--no-judge|--judge-strict]');
+    report.note('Usage:');
+    report.note('  agent-pack bundle <name|path> [--adapter <name>] [--out <dir>] [--executable [--target <bun target>]] [--apx-compress|--no-apx-compress] [--no-judge|--judge-strict] [--plain] [--verbose]');
+    report.note('  agent-pack bundle all       [--adapter <name>] [--out <dir>] [--watch] [--apx-compress|--no-apx-compress] [--no-judge|--judge-strict] [--plain] [--verbose]');
     process.exit(1);
   }
 
   if (watch && source !== 'all') {
-    console.error('--watch is only supported with `bundle all`.');
+    report.note('--watch is only supported with `bundle all`.');
+    process.exit(1);
+  }
+  // `bundle <unit>` — the main or a team — builds every agent, then the units' apx; with --executable, that unit's executable.
+  const unit = source === null || source === 'all' ? null : unitNamed(source, config);
+  if (executable && source === 'all') {
+    report.note('--executable makes one file of what it names — `bundle all --executable` would make one per agent; name the main, for all of them in one, or an agent.');
+    process.exit(1);
+  }
+  if (target && !executable) {
+    report.note('--target is the platform of an executable — use it with --executable.');
+    process.exit(1);
+  }
+  if (executable && !bunInstalled()) {
+    report.note('--executable needs Bun on the PATH (https://bun.sh) — install it, then run again.');
     process.exit(1);
   }
 
@@ -56,8 +91,8 @@ export async function bundle(args: string[]): Promise<void> {
     outputDir: outputDir ?? config.outputDir,
   };
 
-  if (source === 'all') {
-    await runBundleAll(config, adapterName, ctx, watch);
+  if (source === 'all' || unit) {
+    await runBundleAll(config, adapterName, ctx, watch, unit && executable ? { ...unit, target } : null);
     return;
   }
 
@@ -66,7 +101,7 @@ export async function bundle(args: string[]): Promise<void> {
     try {
       adapter = AdapterRegistry.fromConfig(config).get(adapterName);
     } catch (err) {
-      console.error(err instanceof Error ? err.message : String(err));
+      report.failed(err);
       process.exit(1);
     }
   }
@@ -78,9 +113,13 @@ export async function bundle(args: string[]): Promise<void> {
     const { bundle: built, files } = await bundleAndEmit(source, config, adapter, ctx, { judge });
     writeFiles(files);
     const suffix = adapterName ? ` (adapter: ${adapterName})` : '';
-    console.error(`[agent-pack] ${built.name} bundled${suffix}`);
+    report.info(`${built.name} bundled${suffix}`);
+    if (executable) {
+      buildExecutable(built.name, ctx.projectRoot, target);
+      report.info(`${built.name} → ${binPath(built.name, target)}`);
+    }
   } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
+    report.failed(err);
     failed = true;
   } finally {
     if (judge) finishJudgeRun(judge, { prune: false });
@@ -93,20 +132,21 @@ async function runBundleAll(
   adapterName: string | null,
   ctx: AdapterCtx,
   watch = false,
+  executable: UnitExecutable | null = null,
 ): Promise<void> {
   let adapters: AdapterPlugin[];
   try {
     const registry = AdapterRegistry.fromConfig(config);
     adapters = adapterName ? [registry.get(adapterName)] : config.adapters;
   } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
+    reporter().failed(err);
     process.exit(1);
   }
   if (adapters.length === 0) {
-    console.error('No adapters registered. Configure `adapters: [...]` in agent-pack.config.mjs or pass --adapter <name>.');
+    reporter().note('No adapters registered. Configure `adapters: [...]` in agent-pack.config.mjs or pass --adapter <name>.');
     process.exit(1);
   }
-  const ok = await bundleAllOnce(config, adapters, ctx);
+  const ok = await bundleAllOnce(config, adapters, ctx, executable);
   if (!watch) {
     if (!ok) process.exit(1);
     return;
@@ -115,15 +155,32 @@ async function runBundleAll(
   await runWatchLoop(config, adapters, ctx);
 }
 
+/** The unit — the main or a team — to compile into one executable after its apx, and for which platform. */
+interface UnitExecutable {
+  kind: UnitSection['kind'];
+  name: string;
+  target: string | null;
+}
+
+/** The unit a name names — the main, by its file's name, or a team — or null when it names neither. */
+function unitNamed(name: string, config: Config): Pick<UnitExecutable, 'kind' | 'name'> | null {
+  let main: string | null = null;
+  try { main = readMainFile(process.cwd())?.name ?? null; } catch { main = null; }
+  if (name === main) return { kind: 'main', name };
+  return teamNamesUnder(config.teamsDir).includes(name) ? { kind: 'team', name } : null;
+}
+
 export async function bundleAllOnce(
   config: Config,
   adapters: AdapterPlugin[],
   ctx: AdapterCtx,
+  executable: UnitExecutable | null = null,
 ): Promise<boolean> {
+  const report = reporter();
   // Per S7/S8: agents come exclusively from a filesystem walk.
   const agents = discoverAgentsByWalk(config);
   if (agents.length === 0) {
-    console.error(`[agent-pack] no agents found under ${relative(ctx.projectRoot, config.agentsDir) || '.'}/ — write a .ap file there, or run \`agent-pack init\` to add the examples`);
+    report.info(`no agents found under ${relative(ctx.projectRoot, config.agentsDir) || '.'}/ — write a .ap file there, or run \`agent-pack init\` to add the examples`);
   }
 
   let totalErrors = 0;
@@ -132,10 +189,14 @@ export async function bundleAllOnce(
   try {
     judge = openJudgeRun(config, ctx.projectRoot);
   } catch (err) {
-    console.error(`[agent-pack] judge: ${err instanceof Error ? err.message : err}`);
+    report.info(`judge: ${err instanceof Error ? err.message : err}`);
     return false;
   }
   const programIds = new Set<string>();
+  /** Whether some agent works under a perimeter — the harness then keeps it (D65). */
+  let guarded = false;
+  /** The defhash of every dimension the build compiles — the cache folders still in use. */
+  const defhashes = new Set<string>();
   /** path → the adapter that wrote it and what: each file is written and listed once. */
   const written = new Map<string, { adapter: string; content: string }>();
   // The agent's own artifacts (.apx, compiled document) are one per agent: the
@@ -143,62 +204,170 @@ export async function bundleAllOnce(
   // claim is a configuration error.
   const shared = resolve(ctx.projectRoot, '.agent-pack') + sep;
 
+  /** Each agent's document, as the first adapter compiled it — the one its apx holds. */
+  const agentDocuments = new Map<string, string>();
+  /** The files under `.agent-pack/` — an agent's apx and compiled document among them — written once, after the dashboards are weighed over the project. */
+  const pending: EmittedFile[] = [];
+  const deferOrWrite = (file: EmittedFile): void => {
+    if (file.path.startsWith(shared)) pending.push(file);
+    else writeFiles([file]);
+  };
   // The default delegate joins the build when some agent hands it work and the project has none of that name.
   const queue = [...agents];
-  for (let k = 0; k < queue.length; k++) {
-    const agent = queue[k];
+  for (let queueIndex = 0; queueIndex < queue.length; queueIndex++) {
+    const agent = queue[queueIndex];
     for (const adapter of adapters) {
       try {
         const { bundle, files } = await bundleAndEmit(agent.name, config, adapter, ctx, { judge });
+        keepFirstDocument(agentDocuments, agent.name, bundle.structure);
         for (const spec of Object.values(bundle.structure?.meta.executors ?? {})) if (spec.program) programIds.add(spec.program);
+        const hashes = bundle.structure ? documentDefHashes(readCompiled(bundle.structure.asJson())) : [];
+        hashes.forEach(hash => { defhashes.add(hash); });
+        const meta = bundle.structure?.meta;
+        if (bundle.structure && (bundle.structure.perimeter() || meta?.background || meta?.marks)) guarded = true;
         const delegate = bundle.structure?.meta.delegate;
-        if (delegate && !queue.some(a => a.name === delegate)) queue.push({ name: delegate });
-        for (const f of files) {
-          const prior = written.get(f.path);
-          if (prior?.content === f.content || (prior && f.path.startsWith(shared))) continue;
+        if (delegate && !queue.some(queued => queued.name === delegate)) queue.push({ name: delegate });
+        for (const file of files) {
+          const prior = written.get(file.path);
+          if (prior?.content === file.content || (prior && file.path.startsWith(shared))) continue;
           if (prior && prior.adapter !== adapter.name) {
-            console.error(`[agent-pack] adapters ${prior.adapter} and ${adapter.name} both write ${f.path} — keep only one of them in the config`);
+            report.info(`adapters ${prior.adapter} and ${adapter.name} both write ${file.path} — keep only one of them in the config`);
             totalErrors++;
             continue;
           }
-          written.set(f.path, { adapter: adapter.name, content: f.content });
-          writeFiles([f]);
+          written.set(file.path, { adapter: adapter.name, content: file.content });
+          deferOrWrite(file);
         }
       } catch (err) {
-        console.error(`[agent-pack] failed agent ${agent.name} on ${adapter.name}: ${err instanceof Error ? err.message : err}`);
+        report.failed(err, `agent ${agent.name} on ${adapter.name}`);
         totalErrors++;
       }
     }
   }
 
+  // Each unit's own document — every team's and the main's: its flows, by the one compiler.
+  // What they start in the background and what they MARK is the unit's, and keeps the perimeter too.
+  const unitDocuments = new Map<string, string>();
+  let mainName: string | null = null;
+  try { mainName = readMainFile(ctx.projectRoot)?.name ?? null; } catch { mainName = null; }
+  for (const name of [...teamNamesUnder(config.teamsDir), ...(mainName ? [mainName] : [])]) {
+    try {
+      const unit = await unitDocument(name, config, ctx, { adapter: adapters[0], judge });
+      pending.push(...unit.files);
+      unitDocuments.set(name, unit.document);
+      const meta = unit.structure.meta;
+      if (meta.background || meta.marks) guarded = true;
+    } catch (err) {
+      report.failed(err, name === mainName ? `the main ${name}` : `team ${name}`);
+      totalErrors++;
+    }
+  }
+
+  let weighed: Weighed | null = null;
+  try {
+    weighed = weighOverProject(agentDocuments, unitDocuments, config, ctx);
+  } catch (err) {
+    // Every document then keeps the rarity of its own blocks: none is left on the project's.
+    report.failed(err, FORMULAS.messages.dashboard.weighFailed);
+    totalErrors++;
+  }
+  for (const [name, document] of weighed?.agents ?? []) agentDocuments.set(name, document);
+  for (const [name, document] of weighed?.units ?? []) unitDocuments.set(name, document);
+  for (const file of pending) {
+    const content = weighed?.files.get(file.path) ?? file.content;
+    const prior = written.get(file.path);
+    if (prior) written.set(file.path, { ...prior, content });
+    writeFiles([{ ...file, content }]);
+  }
+
   // The project context and the orchestration go to AGENTS.md — the file every
   // harness reads; harnesses with their own instructions file get a pointer to it.
+  let project: Awaited<ReturnType<typeof emitProjectContext>> = null;
   try {
-    if (await emitProjectContext(ctx.projectRoot, config)) {
-      console.error(`[agent-pack] ${PROJECT_SOURCE} → ${AGENTS_MD}`);
-    }
+    // AGENTS.md boots the main by the form it is run in: its executable when this build makes one, else its apx.
+    project = await emitProjectContext(ctx.projectRoot, config, executable?.kind === 'main' ? `${binPath(executable.name, executable.target)} start` : null);
+    if (project) report.info(`${project.file} → ${AGENTS_MD}`);
   } catch (err) {
-    console.error(`[agent-pack] failed ${PROJECT_SOURCE} → ${AGENTS_MD}: ${err instanceof Error ? err.message : err}`);
+    report.failed(err, `the main → ${AGENTS_MD}`);
     totalErrors++;
   }
   for (const file of ensureProjectPointers(ctx.projectRoot, adapters)) {
-    console.error(`[agent-pack] ${file} → points at ${AGENTS_MD}`);
+    report.info(`${file} → points at ${AGENTS_MD}`);
+  }
+  // A build with errors may not have seen every perimeter: it installs the hook, never removes it.
+  if (guarded || totalErrors === 0) {
+    for (const adapter of adapters) {
+      if (!adapter.projectSettings) continue;
+      const { touched, problem } = adapter.projectSettings(ctx.projectRoot, { guarded });
+      if (problem) { report.info(problem); totalErrors++; }
+      for (const file of touched) report.info(`${file} → ${guarded ? 'keeps the perimeter of the work in progress' : 'perimeter hook removed'}`);
+    }
   }
 
+  let held: Pick<OrchestrationSectionResult, 'held' | 'content'> | null = null;
+  /** Every team of the project, listed in the main or not, with the text its own apx prints. */
+  const teamUnits: UnitSection[] = [];
   try {
-    const orchResult = await ensureOrchestrationSection({
+    const opts = {
       cwd: ctx.projectRoot,
       standaloneAgentsDir: standaloneDir(config.agentsDir),
       teamsDir: config.teamsDir,
       libraryRoots: libraryRootsOf(config),
       libraries: librariesAliasMap(config),
       config,
-    });
-    if (orchResult.action !== 'unchanged') {
-      console.error(`[agent-pack] ${AGENTS_MD} orchestration ${orchResult.action} (${orchResult.standalones.length} standalone, ${orchResult.teams.length} team(s))`);
+    };
+    for (const name of teamNamesUnder(config.teamsDir)) {
+      const team = await buildOrchestrationContent({ ...opts, team: name });
+      const heldTeam = team.held.teams[0];
+      if (heldTeam) teamUnits.push({ kind: 'team', name: heldTeam.name, about: heldTeam.about, version: '', teams: [heldTeam], members: [], text: `${team.content}\n` });
+    }
+    if (project) {
+      // With a main, the orchestration is the main's: its apx prints it, AGENTS.md no longer holds it.
+      held = await buildOrchestrationContent(opts);
+      if (removeMdBlock(resolve(ctx.projectRoot, AGENTS_MD), 'orchestration')) report.info(`${AGENTS_MD} orchestration → ${apxPath(project.main.name)}`);
+    } else {
+      const orchResult = await ensureOrchestrationSection(opts);
+      held = orchResult;
+      if (orchResult.action !== 'unchanged') {
+        report.info(`${AGENTS_MD} orchestration ${orchResult.action} (${orchResult.standalones.length} standalone, ${orchResult.teams.length} team(s))`);
+      }
     }
   } catch (err) {
-    console.error(`[agent-pack] failed to update ${AGENTS_MD} orchestration: ${err instanceof Error ? err.message : err}`);
+    report.failed(err, `to update ${AGENTS_MD} orchestration`);
+    totalErrors++;
+  }
+
+  // The units' apx — the main's and each team's: the engine once, what the unit is, and the document of everything it holds,
+  // as this build compiled it — the main holds each team's.
+  const units: UnitSection[] = [...teamUnits];
+  if (held && project) {
+    const { main } = project;
+    units.push({ kind: 'main', name: main.name, about: main.about, version: main.version, ...held.held, text: `${project.content.trim()}\n\n${held.content.trim()}\n` });
+  }
+  const agentNames = new Set(queue.map(queued => queued.name));
+  // A unit called like an agent would share its apx and its name among the documents: no unit is written.
+  const clash = units.find(section => agentNames.has(section.name));
+  if (clash) {
+    const values = { kind: clash.kind, unit: clash.name, path: apxPath(clash.name) };
+    report.failed(new Error(fill(FORMULAS.messages.unit.calledLikeAgent, values)), fill(FORMULAS.messages.unit.writing, values));
+    totalErrors++;
+  }
+  /** Every document a unit's apx holds — an agent's, a team's, the unit's own — as this build compiled and weighed it. */
+  const documents = new Map([...agentDocuments, ...unitDocuments]);
+  for (const section of clash ? [] : units) {
+    try {
+      writeFiles(unitApxFiles(section, ctx.projectRoot, documents, config));
+      if (executable?.name === section.name) {
+        await unitExecutable(section, executable.target, ctx.projectRoot, config);
+        report.info(`${section.name} → ${binPath(section.name, executable.target)}`);
+      }
+    } catch (err) {
+      report.failed(err, fill(FORMULAS.messages.unit.writing, { kind: section.kind, unit: section.name }));
+      totalErrors++;
+    }
+  }
+  if (executable && !units.some(unit => unit.name === executable.name)) {
+    report.info(`no ${executable.kind} ${executable.name} was built — its executable was not made`);
     totalErrors++;
   }
 
@@ -206,15 +375,59 @@ export async function bundleAllOnce(
   // deleted; only after a clean build, when every live contract is known.
   if (totalErrors === 0) {
     for (const orphan of orphanPrograms(ctx.projectRoot, programIds)) {
-      console.error(`[agent-pack] ${orphan} is the program of no piece any more (edited or removed) — review it, then delete it`);
+      report.info(`${orphan} is the program of no piece any more (edited or removed) — review it, then delete it`);
+    }
+    // The cache of a dimension edited or removed answers nothing any more: it goes.
+    for (const stale of removeStaleCaches(ctx.projectRoot, defhashes)) {
+      report.info(`${stale} removed — the cache of a dimension that no longer exists (edited or removed)`);
     }
   }
 
   if (judge) finishJudgeRun(judge, { prune: totalErrors === 0 });
 
-  const suffix = totalErrors > 0 ? ` (${totalErrors} error(s))` : '';
-  console.error(`[agent-pack] bundled ${queue.length} agent(s) × ${adapters.length} adapter(s) → ${written.size} file(s)${suffix}`);
+  report.done({ agents: queue.length, adapters: adapters.length, files: written.size, failures: totalErrors });
   return totalErrors === 0;
+}
+
+/** An agent's document as the first adapter compiled it — the one its apx holds; a later adapter's is left. */
+function keepFirstDocument(documents: Map<string, string>, name: string, structure: ApDocument | undefined): void {
+  if (structure && !documents.has(name)) documents.set(name, structure.asJson());
+}
+
+/** The documents weighed over the project: the files that carry them, by path — an agent's apx and compiled document, a unit's compiled document — and each agent's and each unit's document. */
+interface Weighed {
+  files: Map<string, string>;
+  agents: Map<string, string>;
+  units: Map<string, string>;
+}
+
+/**
+ * The dashboard's word rarity counted over every block this build compiled —
+ * not one document's alone: every document weighed again, all of them before
+ * any is written, so a failure leaves none of them on the project's corpus.
+ */
+function weighOverProject(agentDocuments: Map<string, string>, unitDocuments: Map<string, string>, config: Config, context: AdapterCtx): Weighed {
+  const parsed = (documents: Map<string, string>) => new Map([...documents].map(([name, document]) => [name, ApDocument.fromJson(document)]));
+  const agents = parsed(agentDocuments);
+  const units = parsed(unitDocuments);
+  const corpus = corpusOf([...agents.values(), ...units.values()]);
+  const weighedAgents = new Map([...agents].map(([name, document]) => [name, withCorpus(document, corpus)]));
+  const weighedUnits = new Map([...units].map(([name, document]) => [name, withCorpus(document, corpus)]));
+  const files = [
+    ...[...weighedAgents].flatMap(([name, document]) => agentArtifacts(name, document, config, context)),
+    ...[...weighedUnits].map(([name, document]) => compiledFile(name, document, config)),
+  ];
+  return { files: new Map(files.map(file => [file.path, file.content])), agents: weighedAgents, units: weighedUnits };
+}
+
+/** Compile a unit's apx into its executable — when Bun fails on the main's, AGENTS.md goes back to the apx it can run; then it throws. */
+async function unitExecutable(unit: UnitSection, target: string | null, projectRoot: string, config: Config): Promise<void> {
+  try {
+    buildExecutable(unit.name, projectRoot, target);
+  } catch (err) {
+    if (unit.kind === 'main') await emitProjectContext(projectRoot, config, null);
+    throw err;
+  }
 }
 
 async function runWatchLoop(
@@ -226,21 +439,22 @@ async function runWatchLoop(
   const watchPaths: string[] = [
     config.agentsDir,
     ...config.libraryRoot ? [config.libraryRoot] : [],
-    ...(config.sharedLibraries ?? []).filter(l => l.watch).map(l => l.path),
-    resolve(ctx.projectRoot, PROJECT_SOURCE),
+    ...(config.sharedLibraries ?? []).filter(library => library.watch).map(library => library.path),
+    // The main's file sits at the project root, under a name of its own: every root .ap is watched.
+    ...readdirSync(ctx.projectRoot).filter(name => name.endsWith('.ap')).map(name => resolve(ctx.projectRoot, name)),
     BUILTIN_LIBRARY_ROOT,
   ];
   const watcher = chokidar.watch(watchPaths, {
     ignoreInitial: true,
-    ignored: (p: string) => /\.agent-pack\/|node_modules|\.git\//.test(p),
+    ignored: (watchedPath: string) => /\.agent-pack\/|node_modules|\.git\//.test(watchedPath),
     awaitWriteFinish: { stabilityThreshold: 100, pollInterval: 50 },
   });
 
   let timer: NodeJS.Timeout | null = null;
   let running = false;
-  const triggerRebuild = (event: string, p: string) => {
-    if (!p.endsWith('.ap') && !p.endsWith('.yml')) return;
-    console.error(`[watch] ${event} ${p}`);
+  const triggerRebuild = (event: string, filePath: string) => {
+    if (!filePath.endsWith('.ap') && !filePath.endsWith('.yml')) return;
+    reporter().note(`[watch] ${event} ${filePath}`);
     if (timer) clearTimeout(timer);
     timer = setTimeout(async () => {
       if (running) return;
@@ -248,17 +462,17 @@ async function runWatchLoop(
       try {
         await bundleAllOnce(config, adapters, ctx);
       } catch (err) {
-        console.error('[watch] error:', err instanceof Error ? err.message : err);
+        reporter().note(`[watch] error: ${err instanceof Error ? err.message : err}`);
       } finally {
         running = false;
       }
     }, 200);
   };
-  watcher.on('add', (p: string) => triggerRebuild('add', p));
-  watcher.on('change', (p: string) => triggerRebuild('change', p));
-  watcher.on('unlink', (p: string) => triggerRebuild('unlink', p));
+  watcher.on('add', (filePath: string) => triggerRebuild('add', filePath));
+  watcher.on('change', (filePath: string) => triggerRebuild('change', filePath));
+  watcher.on('unlink', (filePath: string) => triggerRebuild('unlink', filePath));
 
-  console.error('[watch] watching for .ap changes (Ctrl+C to stop)');
+  reporter().note('[watch] watching for .ap changes (Ctrl+C to stop)');
   process.on('SIGINT', () => {
     watcher.close().then(() => process.exit(0));
   });
@@ -266,9 +480,20 @@ async function runWatchLoop(
 }
 
 function writeFiles(files: EmittedFile[]): void {
-  for (const f of files) {
-    mkdirSync(dirname(f.path), { recursive: true });
-    writeFileSync(f.path, f.content, 'utf-8');
-    console.log(f.path);
+  for (const file of files) {
+    mkdirSync(dirname(file.path), { recursive: true });
+    writeFileSync(file.path, file.content, 'utf-8');
+    reporter().written(file.path);
   }
+}
+
+/**
+ * The reporter of this run: the pretty one on a terminal; the plain one with
+ * `--plain`, `NO_COLOR`, or when stderr is no terminal (a pipe, CI, a test).
+ */
+function chooseReporter(args: string[]) {
+  const plain = args.includes('--plain') || !colorOn() || !process.stderr.isTTY;
+  if (plain) return plainReporter;
+  process.stderr.write(`\n${banner(packageInfo(), { columns: process.stderr.columns }).join('\n')}\n\n`);
+  return prettyReporter({ verbose: args.includes('--verbose'), root: process.cwd() });
 }

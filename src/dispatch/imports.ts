@@ -1,17 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
 import { lineOfName } from '../lint.js';
-import { readFileSync, existsSync, readdirSync } from 'fs';
-import { resolve as resolvePath, relative as relativeFrom } from 'path';
-import { BundleContext } from './types.js';
-import { resolveFile } from './file.js';
+import { readFileSync, existsSync } from 'node:fs';
+import { resolve as resolvePath, relative as relativeFrom, sep } from 'node:path';
+import type { BundleContext } from './types.js';
+import { resolveFile, exportBlocksOf } from './file.js';
 import { resolveRole } from './role.js';
-import { findInRoots, LoadRequest } from './shared.js';
-import { unwrapExportFile } from '../services/text.js';
+import { findInRoots, type LoadRequest } from './shared.js';
 import { lex } from '../lexer.js';
 import { parseNamespace } from '../namespace.js';
-import { parseBlocks, Block } from '../parseBlocks.js';
+import { parseBlocks, isExportedVar, type Block } from '../parseBlocks.js';
 import { KIND_DIRS } from '../ingest.js';
+import { importVariable } from '../exportedVars.js';
+import type { VarDecl } from '../vars.js';
+import { apFilesUnder } from '../services/fs.js';
+import { readAgentFile } from '../services/teamMetadata.js';
+import { fill, FORMULAS } from '../formulas.js';
+import { apxCommand } from '../apx/paths.js';
+import { splitList } from '../lists.js';
+
+/**
+ * The reserved alias of the skills a harness provides itself: `IMPORT pdf FROM
+ * @harness.skills` names a skill agent-pack neither compiles nor writes — the
+ * adapter only tells the agent how its harness loads it.
+ */
+export const HARNESS_ALIAS = '@harness';
+const SKILLS = KIND_DIRS.skill;
+
+/** Where a skill is imported from — the hint every unknown or misplaced skill is told. */
+export const SKILL_IMPORT_HINT = `IMPORT it FROM @main.${SKILLS}, or FROM ${HARNESS_ALIAS}.${SKILLS} when the harness provides it`;
 
 /**
  * Bare-line module-style import directive:
@@ -66,8 +83,8 @@ export interface NotExported {
 
 export type Resolution = ResolvedTarget | NotExported | null;
 
-function isNotExported(r: Resolution): r is NotExported {
-  return r !== null && 'notExported' in r;
+function isNotExported(resolution: Resolution): resolution is NotExported {
+  return resolution !== null && 'notExported' in resolution;
 }
 
 /**
@@ -98,17 +115,6 @@ function namespaceDirs(
  * One file can hold several exports, so the file basename is irrelevant here —
  * only the block name matters, exactly like `export function` in TypeScript.
  */
-/** Every `.ap` file under `dir`, recursively — so a block resolves regardless of how deep its folder nests. */
-function apFilesUnder(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const abs = resolvePath(dir, entry.name);
-    if (entry.isDirectory()) out.push(...apFilesUnder(abs));
-    else if (entry.name.endsWith('.ap')) out.push(abs);
-  }
-  return out;
-}
-
 function resolveExportUnit(
   namespace: string,
   name: string,
@@ -117,13 +123,13 @@ function resolveExportUnit(
   roots: string[],
 ): Resolution {
   let foundPrivate = false;
-  const scopePath = `${kind}${scope.length ? '/' + scope.join('/') : ''}`;
+  const scopePath = `${kind}${scope.length ? `/${scope.join('/')}` : ''}`;
   for (const dir of namespaceDirs(kind, scope, roots)) {
     // Recursive: the namespace dir is the SEARCH ROOT, not the exact leaf — a
     // block resolves by name regardless of how deeply its folder nests under it.
     for (const abs of apFilesUnder(dir)) {
       const { blocks } = parseBlocks(readFileSync(abs, 'utf-8'));
-      const match = blocks.find(b => b.name === name);
+      const match = blocks.find(block => block.name === name);
       if (!match) continue;
       if (match.exported) {
         return {
@@ -150,7 +156,7 @@ function resolveExportUnit(
  *   @<alias>.<rest>            → search only inside `libraries[@alias]`
  *
  * After stripping the prefix, `<rest>` is parsed as `<kind>[.<scope...>]`:
- *   <plural-kind>[.X.Y].<name>         where kind ∈ {policies,playbooks,procedures,templates,roles}
+ *   <plural-kind>[.X.Y].<name>         where kind ∈ {policies,skills,procedures,templates,roles}
  *                                      → <root>/<kind>[/X/Y]/<name>.<kind-singular>.ap
  */
 export function resolveTargetWith(
@@ -216,6 +222,36 @@ export interface ResolvedImport {
   name: string;
   absolutePath: string;
   kind: string;
+  /** The EXPORT block the name resolved to — absent for a LEGACY FALLBACK file. */
+  exportUnit?: Block;
+  /** The module path it was imported FROM, as written. */
+  from: string;
+}
+
+/** The names a source imports — every `IMPORT a, b FROM …` line at its top level. */
+function importedNames(raw: string): Set<string> {
+  return new Set(lex(raw).flatMap(token => {
+    const match = token.kind === 'keyword' && token.indent === 0 && token.keyword === 'IMPORT' ? token.rest.match(IMPORT_REST_RE) : null;
+    return match ? splitList(match[1]) : [];
+  }));
+}
+
+/**
+ * One id, one definition: an exported variable typed `AS <template>` is the
+ * same wherever it is imported only when its module brings the template with
+ * it. The error for a module that names a template it does not import — else null.
+ */
+function untypedExport(decl: VarDecl, moduleSource: string): string | null {
+  if (decl.form !== 'variable' || !decl.type || importedNames(moduleSource).has(decl.type)) return null;
+  // A module may define the template itself, beside the variable.
+  if (parseBlocks(moduleSource).blocks.some(block => block.key === 'TEMPLATE' && block.name === decl.type)) return null;
+  return `EXPORT VAR ${decl.name} AS ${decl.type}: the module does not import \`${decl.type}\` — add \`IMPORT ${decl.type} FROM @<lib>.templates\` to it: a variable carries its type wherever it is imported`;
+}
+
+/** Report, once per module, an exported variable whose template the module does not bring with it. */
+function reportUntypedExport(unit: Block & { variable: VarDecl }, file: string, ctx: BundleContext): void {
+  const message = untypedExport(unit.variable, ctx.sources.read(file));
+  if (message && !ctx.lintErrors.some(lintError => lintError.file === file && lintError.message === message)) ctx.lintErrors.push({ file, line: unit.startLine, message });
 }
 
 export function resolveImports(
@@ -224,18 +260,18 @@ export function resolveImports(
   libraries: Record<string, string>,
 ): ResolvedImport[] {
   const out: ResolvedImport[] = [];
-  for (const t of lex(raw)) {
-    if (t.kind !== 'keyword' || t.indent !== 0 || t.keyword !== 'IMPORT') continue;
-    const m = t.rest.match(IMPORT_REST_RE);
-    if (!m) continue;
-    const names = m[1].split(/\s*,\s*/).map(s => s.trim()).filter(Boolean);
-    const modulePath = m[2];
+  for (const token of lex(raw)) {
+    if (token.kind !== 'keyword' || token.indent !== 0 || token.keyword !== 'IMPORT') continue;
+    const match = token.rest.match(IMPORT_REST_RE);
+    if (!match) continue;
+    const names = splitList(match[1]);
+    const modulePath = match[2];
     for (const name of names) {
       const target = resolveTargetWith(modulePath, name, libraryRoots, libraries);
       // Skip unresolved (null) and found-but-not-exported (NotExported): this
       // out-of-pipeline resolver surfaces only successfully located files.
       if (target !== null && !isNotExported(target)) {
-        out.push({ name, absolutePath: target.absolutePath, kind: target.kind });
+        out.push({ name, absolutePath: target.absolutePath, kind: target.kind, from: modulePath, ...(target.exportUnit ? { exportUnit: target.exportUnit } : {}) });
       }
     }
   }
@@ -273,38 +309,48 @@ export async function processImports(body: string, ctx: BundleContext, sourcePat
   // same effect: after emitting an IMPORT replacement, if the next token
   // is a blank line, skip it — equivalent to "the IMPORT line and the
   // following blank line collapse into a single separator".
-  let i = 0;
-  while (i < tokens.length) {
-    const t = tokens[i];
-    const isImport = t.kind === 'keyword' && t.indent === 0 && t.keyword === 'IMPORT';
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index];
+    const isImport = token.kind === 'keyword' && token.indent === 0 && token.keyword === 'IMPORT';
 
-    if (i > 0) result += '\n';
+    if (index > 0) result += '\n';
 
     if (!isImport) {
-      result += t.kind === 'blank' ? '' : ('raw' in t ? t.raw : '');
-      i++;
+      result += token.kind === 'blank' ? '' : ('raw' in token ? token.raw : '');
+      index++;
       continue;
     }
 
-    const m = t.rest.match(IMPORT_REST_RE);
-    if (!m) {
+    const match = token.rest.match(IMPORT_REST_RE);
+    if (!match) {
       ctx.lintErrors.push({
-        ...(sourcePath ? { file: sourcePath, line: lineOfName(sourcePath, t.rest.trim().split(/\s+/)[0] ?? '', 'import') } : { file: '<body>', line: t.line }),
-        message: `malformed IMPORT directive: "${t.raw}" (expected: IMPORT <name1>, <name2> FROM <module-path>)`,
+        ...(sourcePath ? { file: sourcePath, line: lineOfName(sourcePath, token.rest.trim().split(/\s+/)[0] ?? '', 'import') } : { file: '<body>', line: token.line }),
+        message: `malformed IMPORT directive: "${token.raw}" (expected: IMPORT <name1>, <name2> FROM <module-path>)`,
       });
-      i++;
+      index++;
       continue;
     }
 
-    const names = m[1].split(/\s*,\s*/).map(s => s.trim()).filter(Boolean);
-    const modulePath = m[2];
+    const names = splitList(match[1]);
+    const modulePath = match[2];
     let replacement = '';
+
+    if (parseNamespace(modulePath).alias === HARNESS_ALIAS) {
+      for (const name of names) {
+        if (modulePath === `${HARNESS_ALIAS}.${SKILLS}`) collectSkill({ name, about: null, path: sourcePath ?? '<body>', native: true }, ctx);
+        else ctx.lintErrors.push({ ...at(name, token.line), message: `IMPORT ${name} FROM ${modulePath}: ${HARNESS_ALIAS} holds only skills — IMPORT ${name} FROM ${HARNESS_ALIAS}.${SKILLS}` });
+      }
+      index++;
+      if (index < tokens.length && tokens[index].kind === 'blank') index++;
+      continue;
+    }
 
     for (const name of names) {
       const target = resolveTarget(modulePath, name, ctx);
       if (target === null) {
         ctx.lintErrors.push({
-          ...at(name, t.line),
+          ...at(name, token.line),
           message: `IMPORT ${name} FROM ${modulePath}: not found in library roots`,
         });
         continue;
@@ -312,9 +358,36 @@ export async function processImports(body: string, ctx: BundleContext, sourcePat
 
       if (isNotExported(target)) {
         ctx.lintErrors.push({
-          ...at(name, t.line),
+          ...at(name, token.line),
           message: `IMPORT ${name} FROM ${modulePath}: "${name}" exists in ${target.namespace} but is not exported`,
         });
+        continue;
+      }
+
+      // A skill is an agent of its own: compiled apart, with its apx — the
+      // importer only learns it exists and how to load it. Only the project's
+      // library is built, so a skill comes from there.
+      if (target.kind === SKILLS) {
+        if (!resolvePath(target.absolutePath).startsWith(resolvePath(ctx.libraryRoot) + sep)) {
+          ctx.lintErrors.push({ ...at(name, token.line), message: `IMPORT ${name} FROM ${modulePath}: a skill is built from the project's library only — ${SKILL_IMPORT_HINT}` });
+          continue;
+        }
+        const info = skillInfo(target.absolutePath, ctx);
+        if (!info?.skill || info.name !== name) {
+          ctx.lintErrors.push({ ...at(name, token.line), message: `IMPORT ${name} FROM ${modulePath}: \`${name}\` is no SKILL block` });
+          continue;
+        }
+        collectSkill({ name, about: info.about || null, path: target.absolutePath, native: false, ...info.applies }, ctx);
+        continue;
+      }
+
+      // An exported variable has no body to collect: its module is read like
+      // any other's (linted, its own IMPORTs resolved, once), the variable
+      // recorded with the file that imports it — that file alone sees it.
+      if (target.exportUnit && isExportedVar(target.exportUnit)) {
+        await exportBlocksOf(target.absolutePath, ctx);
+        importVariable(target.exportUnit, target.absolutePath, modulePath, sourcePath ?? '<body>', ctx);
+        reportUntypedExport(target.exportUnit, target.absolutePath, ctx);
         continue;
       }
 
@@ -328,13 +401,38 @@ export async function processImports(body: string, ctx: BundleContext, sourcePat
       const handlerResult = target.kind === 'roles'
         ? await resolveRole(req, ctx)
         : await resolveFile(req, ctx);
-      if (handlerResult) replacement += handlerResult + '\n';
+      if (handlerResult) replacement += `${handlerResult}\n`;
     }
 
     result += replacement.trimEnd();
-    i++;
+    index++;
     // Consume the trailing blank line (mirrors the OLD `\s*$` greedy match).
-    if (i < tokens.length && tokens[i].kind === 'blank') i++;
+    if (index < tokens.length && tokens[index].kind === 'blank') index++;
   }
   return result;
+}
+
+/** The agent metadata of a skill's file — null when it holds no agent block. */
+function skillInfo(path: string, ctx: BundleContext) {
+  try {
+    return readAgentFile(path, ctx.sources).info;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Register a skill the compilation imports, once: its entry is the line that
+ * says how to load it — run its apx, or ask the harness for it — in the
+ * adapter's words when it has its own (renderings.SKILL).
+ */
+function collectSkill(skill: { name: string; about: string | null; path: string; native: boolean; tags?: string[]; scopes?: string[] }, ctx: BundleContext): void {
+  if (ctx.skills.some(collected => collected.name === skill.name)) return;
+  const how = skill.native ? 'harness' : 'apx';
+  const line = fill(ctx.renderings?.SKILL?.[how] ?? FORMULAS.blocks.skill[how], { name: skill.name, command: apxCommand(skill.name, 'start') });
+  ctx.skills.push({
+    kind: 'skill', name: skill.name, about: skill.about, body: line, path: skill.path,
+    tags: skill.tags ?? [], scopes: skill.scopes ?? [],
+    ...(skill.native ? { namespace: `${HARNESS_ALIAS}.${SKILLS}` } : {}),
+  });
 }

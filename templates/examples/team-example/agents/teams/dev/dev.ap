@@ -1,0 +1,18 @@
+# team — dev
+
+IMPORT  change-summary FROM @main.templates
+
+EXPORT TEAM dev:
+    ABOUT  the development team — a developer implements, a reviewer checks the change
+    MEMBER developer, reviewer
+
+    WHEN asked to implement a change:
+        RUN implement-and-review
+
+    FLOW implement-and-review:
+        STEP implement the change:
+            DELEGATE implement the change BY developer:
+                DO implement the requested change and run the tests
+        STEP review the change:
+            DELEGATE review the change BY reviewer AS change-summary:
+                DO review the change for bugs and duplicated logic

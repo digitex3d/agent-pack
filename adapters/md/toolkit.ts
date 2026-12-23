@@ -8,6 +8,8 @@
  * adapters/md/index.ts (`renderMd`). `MdEnv` is what rendering needs from
  * the document — the md twin of BlockCx.
  */
+import { DECORATOR_MARK } from '../../src/decorators.js';
+import { ASK_VERB, delegationText } from '../../src/delegation.js';
 import { renderKeywordBlock } from '../../src/services/text.js';
 import { FORMULAS, fill } from '../../src/formulas.js';
 import { FORCE_LEVEL_PRIMITIVES } from '../../src/primitives.js';
@@ -26,18 +28,22 @@ export interface MdEnv {
   forceLevels: Record<string, Record<string, string>>;
   /** The reference suffix of a block address in this projection (md ` (tpl-…)`), '' when unknown. */
   refOf(target: string): string;
+  /** The adapter's own words for the delegation lines (`meta.phrases`) — absent: the neutral ones. */
+  phrases?: Record<string, Record<string, string>>;
   /** `{{var}}` → value — the body substitution. */
   substitute(text: string): string;
   /** The command that launches an agent's apx (null = the document's own agent). */
   apxOf(agent: string | null): string;
   /** The document's own agent. */
   agent: string;
-  /** The agent an ASK without BY is handed to (`meta.delegate`). */
+  /** The agent a DELEGATE without BY is handed to (`meta.delegate`). */
   delegate?: string;
   /** A procedure carried out by a delegate or a program: its contract id and executor — else undefined. */
   exeOf?(target: string): { exe: string; executor: number } | undefined;
   /** An UNTIL condition's contract: the rounds its loop runs at most — else undefined. */
   roundsOf?(exe: string): number | undefined;
+  /** A template's EXAMPLE by name — what a `{slug.EXAMPLE}` composes in (src/shapeCompiler.ts). */
+  exampleOf?(name: string): string | null | undefined;
 }
 
 /** Bullet-group primitives by keyword (DO, BY, WHEN, LOG, …) — RUN excluded. */
@@ -51,7 +57,7 @@ export function forceIntro(env: MdEnv, keyword: string, force: number | null): s
 
 /** `AS`-family binding line: calibrated intro + `name` + its reference. */
 export function shapeLine(env: MdEnv, shape: ApShape): string {
-  const intro = env.forceLevels['AS']?.[String(shape.force)] ?? SHAPE_INTRO_FALLBACK;
+  const intro = env.forceLevels.AS?.[String(shape.force)] ?? SHAPE_INTRO_FALLBACK;
   return fill(FORMULAS.keywords.AS.line, { intro, name: refName(shape.ref), ref: env.refOf(shape.ref.target) });
 }
 
@@ -108,19 +114,30 @@ export function executorHow(env: MdEnv | undefined, exe: string | undefined, exe
 }
 
 /**
- * A directive's text as rendered — an `ASK … BY <agent>` line names the agent it
- * is handed to, and a line with a contract says how to have it carried out.
+ * A directive's text as rendered — a delegation line says who it goes to and
+ * with what context (src/delegation.ts), and a line with a contract says how
+ * to have it carried out.
  */
-export function directiveText(n: { text: string; by?: string; keyword?: string; exe?: string }, env?: MdEnv): string {
+export function directiveText(n: { text: string; by?: string; harness?: string; keyword?: string; exe?: string; as?: ApShape; async?: true; work?: string; element?: true; waits?: string[]; mark?: string; list?: string; max?: number; within?: string }, env?: MdEnv): string {
   // An ASK without BY goes to the default delegate: the prompt names it.
-  const by = n.by ?? (n.keyword === 'ASK' && n.exe ? env?.delegate : undefined);
-  const text = by ? fill(FORMULAS.keywords.ASK.by, { text: n.text, agent: by }) : n.text;
+  const agent = n.by ?? (n.keyword === ASK_VERB ? env?.delegate : undefined);
+  const shaped = n.as ? { name: refName(n.as.ref), ref: env ? env.refOf(n.as.ref.target) : '' } : undefined;
+  const apx = env && (n.work || n.waits?.length || n.mark) ? env.apxOf(null) : undefined;
+  const text = delegationText({
+    keyword: n.keyword ?? '', text: n.text, agent, async: n.async, shaped, apx, work: n.work, element: n.element, waits: n.waits,
+    mark: n.mark, list: n.list, max: n.max, within: n.within, spec: shaped, harness: n.harness,
+    phrases: env?.phrases,
+    // A fork that works as another agent first reads who that agent is: its apx's `scope`.
+    ...(n.keyword === 'FORK' && n.by && env ? { definition: `\`${env.apxOf(n.by)} scope\`` } : {}),
+  });
   return text + executorHow(env, n.exe, verbRank(n.keyword ?? '') ?? 1);
 }
 
 /** Render a run of same-keyword directives — grouped exactly like the flat pipeline. */
 export function renderDirectiveGroup(env: MdEnv, keyword: string, force: number | null, texts: string[]): string[] {
   const substituted = texts.map(t => env.substitute(t));
+  // A decorator's sentence is whole already: its opening is its entry's (src/decorators.ts).
+  if (keyword.startsWith(DECORATOR_MARK)) return substituted;
   const intro = forceIntro(env, keyword, force);
   if (intro !== null) return renderKeywordBlock(intro, substituted).split('\n');
   const bullet = BULLETS.get(keyword);
@@ -146,7 +163,7 @@ export function renderNodes(env: MdEnv, nodes: ApNode[], ordered = true): string
       while (i < nodes.length) {
         const c = nodes[i];
         if (c.type !== 'directive' || c.body || c.into || c.keyword !== keyword || c.force !== force || (c.indent ?? 0) !== indent) break;
-        texts.push(c.shape ? fill(FORMULAS.keywords.MEM.shaped, { text: c.text, name: refName(c.shape.ref), ref: env.refOf(c.shape.ref.target) }) : directiveText(c, env));
+        texts.push(c.shape ? fill(FORMULAS.keywords.AS.shaped, { text: c.text, name: refName(c.shape.ref), ref: env.refOf(c.shape.ref.target) }) : directiveText(c, env));
         i++;
       }
       out.push(...indentLines(renderDirectiveGroup(env, keyword, force, texts), indent));

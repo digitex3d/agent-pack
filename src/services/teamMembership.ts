@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { AgentInfo, readTeamMembers, readTeamPurpose, teamRootForAgentFile, agentNameOf } from './teamMetadata.js';
-import { basename } from 'path';
+import { type AgentInfo, readTeamMembers, readTeamPurpose, teamRootForAgentFile, agentNameOf } from './teamMetadata.js';
+import { basename } from 'node:path';
 import { FORMULAS, fill } from '../formulas.js';
 
 /**
@@ -11,10 +11,10 @@ import { FORMULAS, fill } from '../formulas.js';
  * within the team, what it owns, and which siblings share the work.
  *
  * Generated from the same `.ap` source the orchestration section reads (team
- * purpose = `flows.ap` ABOUT, members = agent files sibling of `flows.ap`), via
+ * purpose = the TEAM block's ABOUT, members = its MEMBER lines), via
  * the shared {@link readTeamMembers} / {@link readTeamPurpose} reader — no
  * second parser. Always-on for team members; a standalone agent (no sibling
- * `flows.ap`) gets nothing.
+ * team file) gets nothing.
  */
 
 const TEAM = FORMULAS.blocks.team;
@@ -26,7 +26,7 @@ function fellowLine(member: AgentInfo): string {
 
 /**
  * Compose the `# Your team` membership section for one agent, given its `.ap`
- * file path. Returns '' for a standalone agent (no sibling `flows.ap`) — the
+ * file path. Returns '' for a standalone agent (no sibling team file) — the
  * section is injected only into agents that belong to a team.
  *
  * The agent itself is excluded from the fellow-members list; when it is the
@@ -41,9 +41,9 @@ export function resolveTeamMembership(agentFilePath: string): string {
   const purpose = readTeamPurpose(teamRoot) || TEAM.undescribed;
   const members = readTeamMembers(teamRoot);
 
-  const self = members.find(m => m.name === agentName);
+  const self = members.find(member => member.name === agentName);
   const own = self?.about || TEAM.undescribed;
-  const fellows = members.filter(m => m.name !== agentName);
+  const fellows = members.filter(member => member.name !== agentName);
 
   const lines = [
     TEAM.heading,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { strict as assert } from 'assert';
+import { strict as assert } from 'node:assert';
 import { parseTemplate, renderTemplate, resolveShapeRefs } from '../dist/src/shapeCompiler.js';
 import { markVerbatim, protectVerbatim } from '../dist/src/services/text.js';
 import { lintFile } from '../dist/src/lint.js';
@@ -10,16 +10,16 @@ import { lintFile } from '../dist/src/lint.js';
 // ---------------------------------------------------------------------------
 
 const PROBLEM_LINE = [
-  'TEMPLATE problem-line',
+  'TEMPLATE problem-line:',
   '  SLOTS:',
   '    name:        TEXT MAX_WORDS 3    "short label for the problem"',
   '    description: TEXT MAX_WORDS 120  "what the problem is and where"',
   '    severity:    NUMBER 0..100       "severity score, higher = worse"',
   '  BODY:',
-  '    {name} | {description} | {severity}',
+  '    {name} | {description} | {severity}', '  :BODY',
   '  EXAMPLE:',
   '    missing meta description | la pagina prodotto non ha meta description | 70',
-  '    slow LCP | Largest Contentful Paint 4.2s su mobile, oltre la soglia | 85',
+  '    slow LCP | Largest Contentful Paint 4.2s su mobile, oltre la soglia | 85', '  :EXAMPLE',
 ].join('\n');
 
 {
@@ -37,7 +37,7 @@ const PROBLEM_LINE = [
   assert.ok(out.includes('- **severity** — number (0–100) — severity score, higher = worse'), 'number range');
   assert.ok(out.includes('<example>') && out.includes('</example>'), 'EXAMPLE wrapped in <example> tags');
   assert.ok(out.includes('slow LCP | Largest Contentful Paint 4.2s su mobile, oltre la soglia | 85'), 'multi-line example verbatim');
-  assert.ok(!out.includes('SLOTS:') && !out.includes('EXAMPLE:'), 'raw region keywords not leaked');
+  assert.ok(!out.includes('SLOTS:') && !out.includes('EXAMPLE:', ':EXAMPLE'), 'raw region keywords not leaked');
 }
 
 console.log('shapeCompiler record-template render tests passed.');
@@ -58,7 +58,7 @@ console.log('shapeCompiler record-template render tests passed.');
 
 {
   const body = [
-    'TEMPLATE finding',
+    'TEMPLATE finding:',
     '  SLOTS:',
     '    title: TEXT MAX_WORDS 6 "title"',
     '    fix:   <fix>            "the single fix"',
@@ -83,25 +83,25 @@ console.log('shapeCompiler ref-resolution tests passed.');
 
 {
   const row = [
-    'TEMPLATE tech-entry',
+    'TEMPLATE tech-entry:',
     '  SLOTS:',
     '    name:    TEXT MAX_WORDS 4 "name"',
     '    version: TEXT MAX_WORDS 4 "version"',
     '  BODY:',
-    '    {name} {version}',
+    '    {name} {version}', '  :BODY',
     '  EXAMPLE:',
-    '    TypeScript 5.6',
+    '    TypeScript 5.6', '  :EXAMPLE',
   ].join('\n');
   const list = [
-    'TEMPLATE project-stack',
+    'TEMPLATE project-stack:',
     '  SLOTS:',
     '    entries: LIST <tech-entry> >=1 "rows"',
     '  BODY:',
     '    stack:',
-    '    {entries}',
+    '    {entries}', '  :BODY',
     '  EXAMPLE:',
     '    stack:',
-    '    {tech-entry.EXAMPLE}',
+    '    {tech-entry.EXAMPLE}', '  :EXAMPLE',
   ].join('\n');
   const templates = [{ name: 'tech-entry', body: row }, { name: 'project-stack', body: list }];
 
@@ -134,7 +134,7 @@ console.log('shapeCompiler EXAMPLE-composition tests passed.');
 
 {
   const body = [
-    'TEMPLATE problems-report',
+    'TEMPLATE problems-report:',
     '  SLOTS:',
     '    problems: LIST <problem-line> >=1  "every SEO issue found"',
     '      MUST!  include every issue found in the changed files',
@@ -150,7 +150,7 @@ console.log('shapeCompiler EXAMPLE-composition tests passed.');
   assert.ok(t.slots[1].rules[0].startsWith('You must never make a check aspirational'), 'NEVER alias resolves');
 
   const out = renderTemplate(body, 'problems-report');
-  assert.ok(/- \*\*problems\*\* — list of @shape\(problem-line\) \(≥1\) — every SEO issue found\n  - .*include every issue/.test(out), 'rules render as sub-bullets under the slot');
+  assert.ok(/- \*\*problems\*\* — list of @shape\(problem-line\) \(≥1\) — every SEO issue found\n {2}- .*include every issue/.test(out), 'rules render as sub-bullets under the slot');
 }
 
 {
@@ -192,7 +192,7 @@ console.log('shapeCompiler per-slot rules tests passed.');
     'TEMPLATE role-name:',
     '    TEXT REGEX /^[a-z-]+$/ "kebab id"',
     '    EXAMPLE:',
-    '        security-auditor',
+    '        security-auditor', '    :EXAMPLE',
   ].join('\n');
   const t = parseTemplate(body);
   assert.ok(t && t.scalar, 'block-form scalar parsed');
@@ -207,7 +207,7 @@ console.log('shapeCompiler per-slot rules tests passed.');
 
 {
   // markVerbatim regions survive the transform untouched; markers never leak.
-  const masked = 'before ' + markVerbatim('MUST stay verbatim\n$term @shape(x) {{var}}') + ' after';
+  const masked = `before ${markVerbatim('MUST stay verbatim\n$term @shape(x) {{var}}')} after`;
   const out = protectVerbatim(masked, t => t.toUpperCase());
   assert.ok(out.includes('MUST stay verbatim'), 'verbatim content untouched by transform');
   assert.ok(out.includes('$term @shape(x) {{var}}'), 'verbatim tokens untouched');
@@ -234,7 +234,7 @@ console.log('shapeCompiler scalar tests passed.');
 // ---------------------------------------------------------------------------
 
 {
-  const prose = 'TEMPLATE rule-classification\n  kind: POLICY | PLAYBOOK\n  rationale: <short reason>';
+  const prose = 'TEMPLATE rule-classification\n  kind: POLICY | SKILL\n  rationale: <short reason>';
   assert.equal(renderTemplate(prose, 'rule-classification'), null, 'prose template → verbatim fallback');
 
   // prose templates use <task-id>/<slug> as placeholders — resolveShapeRefs must NOT touch them
@@ -250,7 +250,7 @@ console.log('shapeCompiler back-compat tests passed.');
 // ---------------------------------------------------------------------------
 
 {
-  const file = '# problem-line\n\nABOUT   one SEO problem\nTAGS    #seo\n\n' + PROBLEM_LINE;
+  const file = `# problem-line\n\nABOUT   one SEO problem\nAPPLIES    #seo\n\n${PROBLEM_LINE}`;
   const errors = lintFile('problem-line.template.ap', file).filter(e => e.severity !== 'warning');
   assert.deepEqual(errors, [], 'v3 template lints clean (regions are indented, skipped by topLevelOnly)');
 }

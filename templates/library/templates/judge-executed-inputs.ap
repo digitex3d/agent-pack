@@ -2,7 +2,7 @@
 
 EXPORT TEMPLATE judge-executed-inputs:
   ABOUT   judge rule for every line a delegate or a program carries out — it receives only the inputs the line reads
-  TAGS    #judge #executed
+  APPLIES #judge, #executed
   SLOTS:
     line: TEXT  "a line carried out by a delegate or a program, which receives only `inputs`"
       NEVER  rely on any information that is neither one of `inputs` nor written out literally in `line`
@@ -10,6 +10,7 @@ EXPORT TEMPLATE judge-executed-inputs:
         NO   every fact `line` needs is one of `inputs`, is written in it, or is general knowledge — a definition, a standard method, a well-known rule — not data about this case
   BODY:
     {line}
+  :BODY
   EXAMPLE:
     the total differs from the document total → relies on outside information: the document total is not an input
     totals differ from document_total by more than 0.01 → nothing outside: totals and document_total are inputs
@@ -19,3 +20,4 @@ EXPORT TEMPLATE judge-executed-inputs:
     retries reach max_retries → nothing outside: both are inputs
     convert temperature from Fahrenheit to Kelvin → nothing outside: the formula is general knowledge
     sort names by the order the manager prefers → relies on outside information: the manager's preference
+  :EXAMPLE

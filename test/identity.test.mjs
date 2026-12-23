@@ -9,10 +9,10 @@
  *   - Bundle integration: round-trip from agent.ap with identity fields
  */
 
-import { strict as assert } from 'assert';
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
+import { strict as assert } from 'node:assert';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 // --------------------------------------------------------------------------
 // renderIdentityBlock
@@ -24,7 +24,7 @@ const { renderIdentityBlock } = await import('../dist/src/primitives.js');
   // All three fields present
   const meta = new Map([
     ['ROLE', ['senior backend developer']],
-    ['EXPERTISE', ['nodejs python go']],
+    ['EXPERTISE', ['nodejs, python, go']],
     ['MANDATE', ['build scalable secure systems without breaking what works']],
   ]);
   const block = renderIdentityBlock(meta);
@@ -96,7 +96,7 @@ const { renderIdentityBlock } = await import('../dist/src/primitives.js');
   const meta = new Map([
     ['ROLE', ['software architect']],
     ['ROLE-ABOUT', ['a software architect who keeps the system legible']],
-    ['EXPERTISE', ['plantuml system-design']],
+    ['EXPERTISE', ['plantuml, system-design']],
     ['MANDATE', ['keep diagrams current']],
   ]);
   const block = renderIdentityBlock(meta);
@@ -140,7 +140,7 @@ console.log('renderIdentityBlock tests passed.');
 // lintAgent
 // --------------------------------------------------------------------------
 
-const { lintPolicy, lintPlaybook, lintProcedure, lintRole, lintTemplate } = await import('../dist/src/lint.js');
+const { lintPolicy, lintProcedure, lintRole, lintTemplate } = await import('../dist/src/lint.js');
 
 {
   // EXPERTISE in policy.ap must be rejected — it belongs to the role now
@@ -152,12 +152,6 @@ const { lintPolicy, lintPlaybook, lintProcedure, lintRole, lintTemplate } = awai
   // MANDATE in policy.ap must be rejected — it is the agent's own directive (EXPORT AGENT block)
   const errs = lintPolicy('coding.policy.ap', '# coding\nABOUT test\nMANDATE do things\nALWAYS write tests\n');
   assert.ok(errs.some(e => /MANDATE is only allowed inside an EXPORT AGENT block/.test(e.message)), 'MANDATE rejected in policy.ap');
-}
-
-{
-  // EXPERTISE in playbook.ap must be rejected
-  const errs = lintPlaybook('review.playbook.ap', '# review\nWHEN review requested\nEXPERTISE nodejs\nDO review the code\n');
-  assert.ok(errs.some(e => /EXPERTISE is only allowed in a role/.test(e.message)), 'EXPERTISE rejected in playbook.ap');
 }
 
 {
@@ -213,22 +207,25 @@ console.log('identity cross-kind lint tests passed.');
     assert.ok(errs.some(e => /EXPERTISE is not allowed inside an AGENT block/.test(e.message)), 'EXPERTISE rejected in AGENT block');
   }
 
-  // HARD error: TAGS inside an AGENT block.
+  // HARD error: APPLIES inside an AGENT block.
   {
-    const errs = lintAgentBlocks('team.ap', 'AGENT impl AS simplifier:\n  MANDATE x\n  TAGS #foo\n');
-    assert.ok(errs.some(e => /TAGS is not allowed inside an AGENT block/.test(e.message)), 'TAGS rejected in AGENT block');
+    const errs = lintAgentBlocks('team.ap', 'AGENT impl AS simplifier:\n  MANDATE x\n  APPLIES #foo\n');
+    assert.ok(errs.some(e => /APPLIES is not allowed inside an AGENT block/.test(e.message)), 'APPLIES rejected in AGENT block');
   }
 
-  // Missing AS header → error.
+  // No AS header: an agent may bind no role. Several roles are a comma list.
   {
     const errs = lintAgentBlocks('team.ap', 'AGENT impl:\n  MANDATE x\n');
-    assert.ok(errs.some(e => /requires an `AS <role>` binding/.test(e.message)), 'missing AS rejected');
+    assert.ok(!errs.some(e => /AS/.test(e.message)), 'an agent without a role is valid');
+    assert.deepEqual(lintAgentBlocks('team.ap', 'AGENT impl AS reviewer, explorer:\n  MANDATE x\n').filter(e => /AS/.test(e.message)), [], 'AS r1, r2 is valid');
+    const spaced = lintAgentBlocks('team.ap', 'AGENT impl AS reviewer explorer:\n  MANDATE x\n');
+    assert.ok(spaced.some(e => /`AS reviewer explorer`: separate the items with commas — `AS reviewer, explorer`/.test(e.message)), 'a space-separated AS is the old list form');
   }
 
   // Missing MANDATE → error.
   {
     const errs = lintAgentBlocks('team.ap', 'AGENT impl AS simplifier:\n  ABOUT just an about\n');
-    assert.ok(errs.some(e => /requires a MANDATE/.test(e.message)), 'missing MANDATE rejected');
+    assert.ok(errs.some(e => /AGENT block requires at least one MANDATE/.test(e.message)), 'missing MANDATE rejected');
   }
 
   // Child keyword outside the allowed surface → error.
@@ -261,14 +258,18 @@ console.log('identity cross-kind lint tests passed.');
     // its de-slugified form ("backend engineer") is the display role.
     const agentFile = join(agentDir, 'my-agent.ap');
     writeFileSync(agentFile, [
+      'DOMAIN code:',
+      '    ABOUT      the source',
+      '    WRITES     IN src/**',
+      '',
+      '@WITHIN code',
       'EXPORT AGENT my-agent AS backend-engineer:',
       '    ABOUT      a test agent for identity block integration',
       '    MANDATE    build scalable secure systems without breaking what works',
-      '    OWNS       src/**',
       '',
       'EXPORT ROLE backend-engineer:',
       '    ABOUT      a senior backend developer who ships secure systems',
-      '    EXPERTISE  nodejs python go',
+      '    EXPERTISE  nodejs, python, go',
       '    ALWAYS     keep the system secure',
       '',
     ].join('\n'), 'utf-8');
@@ -292,12 +293,10 @@ console.log('identity cross-kind lint tests passed.');
     assert.ok(output.includes('**go**'), 'go expertise bold in bundle');
     assert.ok(output.includes('Your mandate: build scalable secure systems without breaking what works'), 'mandate in bundle');
 
-    // OWNS scope warning must appear before Identity block (OWNS is a leading fence)
-    const ownsIdx = output.indexOf('SCOPE — WARNING');
+    // The scope warning (the @WITHIN perimeter) is a leading fence: before the Identity block
+    const scopeIdx = output.indexOf('SCOPE — WARNING');
     const identityIdx = output.indexOf('# Identity');
-    if (ownsIdx !== -1) {
-      assert.ok(ownsIdx < identityIdx, 'OWNS scope fence appears before Identity block');
-    }
+    assert.ok(scopeIdx !== -1 && scopeIdx < identityIdx, 'the scope warning appears before Identity block');
 
     // Identity block must come before any `# 1.` rule sections that may follow
     // (no rule sections in this minimal bundle, but the identity block itself

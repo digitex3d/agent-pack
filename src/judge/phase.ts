@@ -16,19 +16,22 @@
  * a file several agents use is judged once, a line text asked once, the
  * warnings collected and printed once at the end, the units written once.
  */
-import { join, sep } from 'path';
+import { join, sep } from 'node:path';
 import { writtenKeyword } from '../forceLevelConfig.js';
 import { BUILTIN_AGENTS_DIR, BUILTIN_LIBRARY_ROOT, librariesAliasMap, type Config } from '../config.js';
 import type { ApDocument } from '../apdoc/document.js';
 import type { ApLine } from '../apdoc/types.js';
 import type { SourceRegistry } from '../sources.js';
 import { resolveLibraryOutputDir } from '../libraryIndex.js';
-import { formatErrors, type LintError } from '../lint.js';
+import type { LintError } from '../lint.js';
+import { reporter } from '../report.js';
 import { judgeState, loadJudgeRules, severityOf } from './rules.js';
 import { AGENT, DELEGATE, PROGRAM, executorOf, scriptRuleLines } from '../executor.js';
-import { JudgeLock, verdictKey } from './lock.js';
+import { DELEGATE_VERB, FORK_VERB } from '../delegation.js';
+import { JudgeLock, verdictKey, questionKey } from './lock.js';
+import { DEFAULT_DOMAIN_THRESHOLDS, type DomainThresholds } from '../domains.js';
 import { sha256, UnitStore, type Unit, type UnitDiagnostic } from './units.js';
-import { JudgeError, isDirect, type JudgeCheck, type JudgeConfig, type JudgeRule } from './types.js';
+import { JudgeError, isDirect, type JudgeCheck, type JudgeConfig, type JudgeQuestion, type JudgeRule } from './types.js';
 
 /** One check's verdict on one line text: the one that counts, and the judge's own when known. */
 interface CheckVerdict {
@@ -40,7 +43,7 @@ interface CheckVerdict {
 }
 
 /** A line text a rule could not judge, and why. */
-interface NotJudged {
+export interface NotJudged {
   reason: string;
 }
 
@@ -65,7 +68,9 @@ export function unitsDir(config: Pick<Config, 'outputDir'>): string {
 export class JudgeRun {
   /** rule + text → its verdicts, or why it was not judged — each asked once. */
   private readonly pending = new Map<string, Promise<CheckVerdict[] | NotJudged>>();
-  /** The distinct line texts judged, per primitive. */
+  /** A question's key on one file → its verdict, or why it was not judged — each asked once. */
+  private readonly questions = new Map<string, Promise<{ p: number; key: string; machine?: number } | NotJudged>>();
+  /** The distinct line texts judged, per keyword. */
   private readonly texts = new Set<string>();
   /** The warnings of the run, once each (an agent compiled for two adapters reports them twice). */
   private readonly found = new Map<string, LintError>();
@@ -88,6 +93,8 @@ export class JudgeRun {
     readonly rules: JudgeRule[],
     readonly lock: JudgeLock,
     readonly units: UnitStore,
+    /** The thresholds that turn a domain formula's probabilities into files. */
+    readonly domains: DomainThresholds = DEFAULT_DOMAIN_THRESHOLDS,
   ) {}
 
   /** The warnings collected so far. */
@@ -105,11 +112,11 @@ export class JudgeRun {
       judge: this.lock.judge,
       model: this.lock.model,
       threshold: this.options.threshold,
-      decisions: Object.entries(this.lock.decisions).sort(([a], [b]) => a < b ? -1 : 1),
-      rules: this.rules.map(r => ({
-        id: r.id,
-        checks: r.checks.map(c => ({ id: c.id, statement: c.statement, force: c.force, criteria: c.criteria })),
-        ...(r.examples.length ? { examples: r.examples, role: r.role } : {}),
+      decisions: Object.entries(this.lock.decisions).sort(([leftKey], [rightKey]) => leftKey < rightKey ? -1 : 1),
+      rules: this.rules.map(rule => ({
+        id: rule.id,
+        checks: rule.checks.map(check => ({ id: check.id, statement: check.statement, force: check.force, criteria: check.criteria })),
+        ...(rule.examples.length ? { examples: rule.examples, role: rule.role } : {}),
       })),
     }));
   }
@@ -127,13 +134,13 @@ export class JudgeRun {
     return judged;
   }
 
-  /** The verdicts of a rule's checks on one line text: decided, saved, or asked — once per run. */
-  verdictsFor(rule: JudgeRule, text: string): Promise<CheckVerdict[] | NotJudged> {
+  /** The verdicts of a rule's checks on one line text (of a `primitive` line): decided, saved, or asked — once per run. */
+  verdictsFor(rule: JudgeRule, primitive: string, text: string): Promise<CheckVerdict[] | NotJudged> {
     const id = `${rule.id}\n${text}`;
     let verdicts = this.pending.get(id);
     if (!verdicts) {
       this.stats.pairs++;
-      const line = `${rule.primitive}\n${text}`;
+      const line = `${primitive}\n${text}`;
       if (!this.texts.has(line)) {
         this.texts.add(line);
         this.stats.lines++;
@@ -146,12 +153,26 @@ export class JudgeRun {
 
   private async judgeText(rule: JudgeRule, text: string): Promise<CheckVerdict[] | NotJudged> {
     const state = judgeState(rule, text);
-    const keys = rule.checks.map(c => verdictKey(c, state));
-    const known = keys.map(k => ({ decision: this.lock.decision(k)?.p, machine: this.units.verdict(k) }));
-    if (known.every(v => v.decision !== undefined || v.machine !== undefined)) {
+    const keys = rule.checks.map(check => verdictKey(check, state));
+    const known = keys.map(key => ({ decision: this.lock.decision(key)?.p, machine: this.units.verdict(key) }));
+    if (known.every(entry => entry.decision !== undefined || entry.machine !== undefined)) {
       this.stats.cached++;
-      return rule.checks.map((check, i) => ({ check, p: known[i].decision ?? known[i].machine!, key: keys[i], machine: known[i].machine }));
+      return rule.checks.map((check, index) => ({ check, p: known[index].decision ?? known[index].machine!, key: keys[index], machine: known[index].machine }));
     }
+    const answers = await this.ask(state, rule.checks);
+    if (!(answers instanceof Map)) return answers;
+    return rule.checks.map((check, index) => {
+      const machine = answers.get(check.id)!;
+      return { check, p: known[index].decision ?? machine, key: keys[index], machine };
+    });
+  }
+
+  /**
+   * The judge's probability for each check of one state — or why it gave none:
+   * it cannot be reached (no request follows in the run), or this request
+   * failed. The model is pinned from the first answer.
+   */
+  private async ask(state: string, checks: (JudgeCheck | JudgeQuestion)[]): Promise<Map<string, number> | NotJudged> {
     const judge = this.options.adapter;
     const offline = (): NotJudged => {
       this.stats.notJudged++;
@@ -159,10 +180,10 @@ export class JudgeRun {
     };
     let answer: Awaited<ReturnType<typeof judge.ask>> | null;
     try {
-      answer = await this.limit(() => this.offlineReason ? Promise.resolve(null) : judge.ask(state, rule.checks, this.lock.model ?? undefined));
-      for (const check of rule.checks) {
-        const p = answer?.answers[check.id];
-        if (answer && (typeof p !== 'number' || !(p >= 0 && p <= 1))) throw new JudgeError('line', `${judge.name} gave no probability for ${check.id}`);
+      answer = await this.limit(() => this.offlineReason ? Promise.resolve(null) : judge.ask(state, checks, this.lock.model ?? undefined));
+      for (const check of checks) {
+        const probability = answer?.answers[check.id];
+        if (answer && (typeof probability !== 'number' || !(probability >= 0 && probability <= 1))) throw new JudgeError('line', `${judge.name} gave no probability for ${check.id}`);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -176,10 +197,38 @@ export class JudgeRun {
     if (!answer) return offline();
     this.stats.asked++;
     this.lock.pin(answer.model);
-    return rule.checks.map((check, i) => {
-      const machine = answer!.answers[check.id];
-      return { check, p: known[i].decision ?? machine, key: keys[i], machine };
-    });
+    // Each answer is a probability (checked above).
+    return new Map(checks.map(check => [check.id, answer!.answers[check.id] as number]));
+  }
+
+  /**
+   * The probability that one file belongs to a domain formula (D44): the
+   * question asked on the file's path and text, once per run — from the lock's
+   * human decision, a saved verdict, or the judge. The key is the question's
+   * and the state's: editing the formula or the file asks again.
+   */
+  fileVerdict(question: JudgeQuestion, file: string, text: string): Promise<{ p: number; key: string; machine?: number } | NotJudged> {
+    const max = this.options.adapter.maxStateChars;
+    const whole = `${file}\n\n${text}`;
+    const state = max !== undefined && whole.length > max ? whole.slice(0, max) : whole;
+    const key = questionKey(question, state);
+    let verdict = this.questions.get(key);
+    if (!verdict) {
+      this.stats.pairs++;
+      verdict = (async () => {
+        const decision = this.lock.decision(key)?.p;
+        const machine = this.units.verdict(key);
+        if (decision !== undefined || machine !== undefined) {
+          this.stats.cached++;
+          return { p: decision ?? machine!, key, machine };
+        }
+        const answers = await this.ask(state, [question]);
+        if (!(answers instanceof Map)) return answers;
+        return { p: answers.get(question.id)!, key, machine: answers.get(question.id)! };
+      })();
+      this.questions.set(key, verdict);
+    }
+    return verdict;
   }
 
   /** Run `ask` with at most `judge.concurrency` requests in flight. */
@@ -200,7 +249,7 @@ export function openJudgeRun(config: Config, projectRoot: string): JudgeRun | nu
   if (!config.judge) return null;
   const lock = JudgeLock.load(config.judge.lock, config.judge.adapter.name);
   return new JudgeRun(config.judge, loadJudgeRules(config), lock,
-    new UnitStore(unitsDir(config), projectRoot, lock.model, librariesAliasMap(config)));
+    new UnitStore(unitsDir(config), projectRoot, lock.model, librariesAliasMap(config)), config.domains);
 }
 
 /** A diagnostic at the line — a unit's, without its file. */
@@ -229,6 +278,8 @@ function shipped(file: string | null): boolean {
 function inScope(scope: NonNullable<JudgeRule['scope']>, line: ApLine): boolean {
   if (scope === 'agent') return executorOf(line) === AGENT;
   if (line.primitive === 'RUN' || (line.line !== null && scriptRuleLines(line.block).has(line.line))) return false;
+  // A DELEGATE and a FORK hand the work over with its context, never an input contract (src/executor.ts): not executed pieces.
+  if (line.primitive === DELEGATE_VERB || line.primitive === FORK_VERB) return false;
   return executorOf(line) >= (scope === 'program' ? PROGRAM : DELEGATE);
 }
 
@@ -251,11 +302,13 @@ interface Judged {
  */
 export async function judgeDocument(doc: ApDocument, run: JudgeRun, sources: SourceRegistry): Promise<LintError[]> {
   const errors: LintError[] = [];
-  const report = (d: LintError): void => { if (d.severity === 'error') errors.push(d); else run.warn(d); };
+  const report = (lintError: LintError): void => { if (lintError.severity === 'error') errors.push(lintError); else run.warn(lintError); };
   const byFile = new Map<string | null, Judged[]>();
   for (const rule of run.rules) {
-    for (const line of doc.lines(rule.primitive ?? undefined)) {
-      if (line.text.trim() === '' || shipped(line.file)) continue;
+    for (const line of doc.lines()) {
+      if (rule.primitives.length > 0 && !rule.primitives.includes(line.primitive)) continue;
+      // A line no file holds is agent-pack's own (the flow a strategy runs): there is nothing of the developer's to judge.
+      if (line.text.trim() === '' || line.file === null || shipped(line.file)) continue;
       if (rule.scope && !inScope(rule.scope, line)) continue;
       const judged = byFile.get(line.file) ?? [];
       judged.push({ rule, line });
@@ -265,24 +318,24 @@ export async function judgeDocument(doc: ApDocument, run: JudgeRun, sources: Sou
   const rules = run.rulesHash();
   for (const [file, judged] of byFile) {
     const unit = file ? run.file(file, sources) : null;
-    const keys = new Set(judged.flatMap(({ rule, line }) => rule.checks.map(c => verdictKey(c, judgeState(rule, line.text)))));
+    const keys = new Set(judged.flatMap(({ rule, line }) => rule.checks.map(check => verdictKey(check, judgeState(rule, line.text)))));
     for (const key of keys) run.usedKeys.add(key);
     const prior = unit?.prior;
     if (unit && prior && prior.hash === unit.hash && prior.rules === rules && prior.model === run.lock.model
-      && [...keys].every(k => k in prior.verdicts || run.lock.decision(k) !== null)) {
+      && [...keys].every(key => key in prior.verdicts || run.lock.decision(key) !== null)) {
       // Unchanged: the unit's diagnostics on these lines, as they are.
-      const lines = new Set(judged.map(j => j.line.line ?? 0));
+      const lines = new Set(judged.map(entry => entry.line.line ?? 0));
       for (const key of keys) if (key in prior.verdicts) unit.verdicts.set(key, prior.verdicts[key].p);
-      for (const d of prior.diagnostics) {
-        if (!lines.has(d.line) || !keys.has(d.data.key)) continue;
-        unit.diagnostics.set(diagnosticId(d), d);
-        report({ file: file!, ...d });
+      for (const priorDiagnostic of prior.diagnostics) {
+        if (!lines.has(priorDiagnostic.line) || !keys.has(priorDiagnostic.data.key)) continue;
+        unit.diagnostics.set(diagnosticId(priorDiagnostic), priorDiagnostic);
+        report({ file: file!, ...priorDiagnostic });
       }
       continue;
     }
     if (unit) unit.rejudged = true;
     const verdicts = new Map(await Promise.all(judged.map(async ({ rule, line }) =>
-      [`${rule.id}\n${line.text}`, await run.verdictsFor(rule, line.text)] as const)));
+      [`${rule.id}\n${line.text}`, await run.verdictsFor(rule, line.primitive, line.text)] as const)));
     for (const { rule, line } of judged) {
       const where = file ?? line.block.address;
       const result = verdicts.get(`${rule.id}\n${line.text}`)!;
@@ -295,12 +348,12 @@ export async function judgeDocument(doc: ApDocument, run: JudgeRun, sources: Sou
       for (const { check, p, key, machine } of result) {
         if (machine !== undefined) unit?.verdicts.set(key, machine);
         if (p >= run.options.threshold) continue;
-        const d: UnitDiagnostic = {
+        const unitDiagnostic: UnitDiagnostic = {
           ...diagnostic(line, check, severityOf(check)!, `${writtenKeyword(line.primitive, line.force ?? 0)} line breaks the rule "${negation(check)}${check.statement}" (p=${p.toFixed(2)})`),
           data: { p, key },
         };
-        unit?.diagnostics.set(diagnosticId(d), d);
-        report({ file: where, ...d });
+        unit?.diagnostics.set(diagnosticId(unitDiagnostic), unitDiagnostic);
+        report({ file: where, ...unitDiagnostic });
       }
     }
   }
@@ -308,8 +361,8 @@ export async function judgeDocument(doc: ApDocument, run: JudgeRun, sources: Sou
 }
 
 /** A diagnostic's identity within its unit. */
-function diagnosticId(d: UnitDiagnostic): string {
-  return `${d.line}:${d.col}:${d.code}:${d.data.key}`;
+function diagnosticId(unitDiagnostic: UnitDiagnostic): string {
+  return `${unitDiagnostic.line}:${unitDiagnostic.col}:${unitDiagnostic.code}:${unitDiagnostic.data.key}`;
 }
 
 /**
@@ -322,9 +375,9 @@ function unitOf(run: JudgeRun, file: string, judged: FileJudgement, rules: strin
   const diagnostics = new Map(judged.diagnostics);
   const prior = judged.prior;
   if (keepPrior && prior) {
-    for (const [key, v] of Object.entries(prior.verdicts)) if (!verdicts.has(key)) verdicts.set(key, v.p);
+    for (const [key, verdict] of Object.entries(prior.verdicts)) if (!verdicts.has(key)) verdicts.set(key, verdict.p);
     if (prior.hash === judged.hash && prior.rules === rules) {
-      for (const d of prior.diagnostics) if (!diagnostics.has(diagnosticId(d))) diagnostics.set(diagnosticId(d), d);
+      for (const priorDiagnostic of prior.diagnostics) if (!diagnostics.has(diagnosticId(priorDiagnostic))) diagnostics.set(diagnosticId(priorDiagnostic), priorDiagnostic);
     }
   }
   return {
@@ -333,9 +386,9 @@ function unitOf(run: JudgeRun, file: string, judged: FileJudgement, rules: strin
     model,
     hash: judged.hash,
     rules,
-    verdicts: Object.fromEntries([...verdicts.keys()].sort().map(k => [k, { p: verdicts.get(k)! }])),
-    diagnostics: [...diagnostics.values()].sort((a, b) =>
-      a.line - b.line || (a.col ?? 0) - (b.col ?? 0) || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) || (a.data.key < b.data.key ? -1 : 1)),
+    verdicts: Object.fromEntries([...verdicts.keys()].sort().map(key => [key, { p: verdicts.get(key)! }])),
+    diagnostics: [...diagnostics.values()].sort((left, right) =>
+      left.line - right.line || (left.col ?? 0) - (right.col ?? 0) || (left.code < right.code ? -1 : left.code > right.code ? 1 : 0) || (left.data.key < right.data.key ? -1 : 1)),
   };
 }
 
@@ -350,23 +403,24 @@ function unitOf(run: JudgeRun, file: string, judged: FileJudgement, rules: strin
  */
 export function finishJudgeRun(run: JudgeRun, opts: { prune: boolean }): void {
   const warnings = run.warnings;
-  if (warnings.length > 0) console.error(formatErrors(warnings));
-  if (run.offlineReason) console.error(`[agent-pack] judge ${run.options.adapter.name} unavailable: ${run.offlineReason}`);
+  const report = reporter();
+  report.diagnostics(warnings);
+  if (run.offlineReason) report.info(`judge ${run.options.adapter.name} unavailable: ${run.offlineReason}`);
   // A #executed / #program rule names no keyword: its lines are counted, not named.
-  const primitives = [...new Set(run.rules.map(r => r.primitive).filter(p => p !== null))].join('/');
+  const primitives = [...new Set(run.rules.flatMap(rule => rule.primitives))].join('/');
   const { lines, pairs, cached, asked, notJudged } = run.stats;
   const files = [...run.files.values()];
-  const rejudged = files.filter(f => f.rejudged).length;
-  console.error(`judge: ${warnings.length} warnings — ${files.length} files, ${files.length - rejudged} unchanged; ${lines} ${primitives} lines, ${pairs} rule×line checks: ${cached} from saved verdicts, ${asked} asked, ${notJudged} not judged (${run.lock.model ?? 'no model yet'})`);
+  const rejudged = files.filter(judgement => judgement.rejudged).length;
+  report.note(`judge: ${warnings.length} warnings — ${files.length} files, ${files.length - rejudged} unchanged; ${lines} ${primitives} lines, ${pairs} rule×line checks: ${cached} from saved verdicts, ${asked} asked, ${notJudged} not judged (${run.lock.model ?? 'no model yet'})`);
   try {
     run.lock.save();
   } catch (err) {
-    console.error(`[agent-pack] judge: could not save the lock — ${err instanceof Error ? err.message : String(err)}`);
+    report.info(`judge: could not save the lock — ${err instanceof Error ? err.message : String(err)}`);
   }
   if (opts.prune) {
-    const orphans = Object.keys(run.lock.decisions).filter(k => !run.usedKeys.has(k)).sort();
+    const orphans = Object.keys(run.lock.decisions).filter(key => !run.usedKeys.has(key)).sort();
     if (orphans.length > 0) {
-      console.error(`[agent-pack] judge: ${orphans.length} decision(s) in the lock match no line any more (rule or line edited or removed) — review them: ${orphans.join(', ')}`);
+      report.info(`judge: ${orphans.length} decision(s) in the lock match no line any more (rule or line edited or removed) — review them: ${orphans.join(', ')}`);
     }
   }
   try {
@@ -377,6 +431,6 @@ export function finishJudgeRun(run: JudgeRun, opts: { prune: boolean }): void {
     }
     if (opts.prune) run.units.prune(run.files.keys());
   } catch (err) {
-    console.error(`[agent-pack] judge: could not save the units — ${err instanceof Error ? err.message : String(err)}`);
+    report.info(`judge: could not save the units — ${err instanceof Error ? err.message : String(err)}`);
   }
 }

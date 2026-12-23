@@ -1,27 +1,173 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { readFileSync, readdirSync, existsSync, statSync } from 'fs';
-import { resolve, dirname, basename } from 'path';
+import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
+import { resolve, dirname, basename } from 'node:path';
 import { parseAgentSignature } from '../definitionArgs.js';
-import { exportedBlockBodies, nonExportedSource, nonExportedLines, extractAbout, extractPrimitive, ExportedBlockBody } from './text.js';
+import { exportedBlockBodies, nonExportedSource, nonExportedLines, extractPrimitive, extractPrimitives, type ExportedBlockBody } from './text.js';
+import { parseApplies } from './tags.js';
 import { SourceRegistry, type SourceSpan } from '../sources.js';
+import { AGENT_KEYS, TEAM_KEY } from '../blockTypes.js';
+import { collapseBlankRuns, dedentWidth, freeContentMargins, marginOf } from '../regions.js';
+export { TEAM_KEY };
+import { apFilesUnder } from './fs.js';
+import type { Block } from '../parseBlocks.js';
+import { splitList } from '../lists.js';
 
 /**
  * The single reader for team/agent metadata pulled straight from `.ap` source.
  *
  * An agent is a flat `.ap` file holding an `EXPORT AGENT <name> AS <role>:`
- * block (sibling of the team's `flows.ap` / `team.ap`, or under
+ * block (sibling of the team's file / `team.ap`, or under
  * `agents/standalone/`). Everything about the agent — its canonical name, ABOUT,
  * role binding, default input shape, and its own behavioural rules — is read
  * from that block. The optional sibling `EXPORT ROLE` block carries the craft.
+ *
+ * A team is the `.ap` file of its folder that holds an `EXPORT TEAM <name>:`
+ * block — `<team>.ap` by convention: ABOUT, MEMBER lines, its routing (WHEN …
+ * RUN) and its FLOW blocks, all inside the block; IMPORTs in the prologue.
  *
  * Built on `parseBlocks` via {@link exportedBlockBodies}: there is exactly ONE
  * parse path and ONE discovery walk. The name is canonical from the block; the
  * filename is convention only.
  */
 
-/** Filename of a team's routing/purpose source, sibling of its member files. */
-export const TEAM_FLOWS_FILE = 'flows.ap';
+/** A team's file, read and parsed once: its block, roster and the source its flows are compiled from. */
+export interface TeamFile {
+  /** The team folder. */
+  root: string;
+  /** Absolute path of the file holding the `EXPORT TEAM` block. */
+  path: string;
+  /** The file as written. */
+  source: string;
+  /** The `EXPORT TEAM` block, from the file's parse tree. */
+  block: Block;
+  /** The team's name — the block's. */
+  name: string;
+  /** Its ABOUT, '' when absent. */
+  about: string;
+  /** Its members, in order, each with the line that lists it: the MEMBER lines. */
+  members: { name: string; line: number }[];
+  /** The indent of the block's lines — what `unit` de-indents them by. */
+  childIndent: number;
+  /**
+   * The team as the pipeline reads it: the file with the TEAM opener and its
+   * MEMBER lines blanked and the block's lines de-indented to column 0 — so a routing WHEN, a FLOW, a LENS-IN
+   * stand at the top of the unit, the prologue IMPORTs stay where
+   * they are, and every line keeps its number.
+   */
+  unit: string;
+}
+
+/** The lines a TEAM block holds besides its routing and flows — blanked in its unit. */
+const TEAM_HEAD_LINES = new Set(['MEMBER']);
+
+/** The `.ap` file under `dir` holding an `EXPORT TEAM` block, or null — the one discriminator of a team folder. */
+export function teamFileOf(dir: string): string | null {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return null;
+  for (const entry of readdirSync(dir).sort()) {
+    if (!entry.endsWith('.ap')) continue;
+    const path = resolve(dir, entry);
+    if (statSync(path).isFile() && holdsBlock(readFileSync(path, 'utf-8'), TEAM_KEY)) return path;
+  }
+  return null;
+}
+
+/** True when `path` is the team file of its folder. */
+export function isTeamFile(path: string): boolean {
+  return teamFileOf(dirname(resolve(path))) === resolve(path);
+}
+
+/** Read a team folder's file — null when the folder has none. Through `sources` when a compilation gives one. */
+export function readTeamFile(root: string, sources: SourceRegistry = new SourceRegistry()): TeamFile | null {
+  const path = teamFileOf(root);
+  if (!path) return null;
+  const source = sources.read(path);
+  const block = sources.tree(path).blocks.find(candidate => candidate.key === TEAM_KEY && candidate.exported)!;
+  const lines = source.split(/\r?\n/);
+  const listed: { name: string; line: number }[] = [];
+  let about = '';
+  for (const child of block.children) {
+    if (child.type !== 'line') continue;
+    const rest = child.rest.trim();
+    if (child.keyword === 'MEMBER') {
+      listed.push(...splitList(rest).map(name => ({ name, line: child.line })));
+    } else if (child.keyword === 'ABOUT' && !about) {
+      about = rest;
+    }
+  }
+  const childIndent = block.children[0]?.indent ?? 0;
+  return { root, path, source, block, name: block.name ?? basename(root), about, members: listed, childIndent, unit: blockUnit(lines, block, TEAM_HEAD_LINES) };
+}
+
+/** A file with one of its blocks blanked — what is written around it: imports and definitions, every line number kept. */
+export function outsideBlock(lines: string[], block: Block): string {
+  const end = blockEnd(block, lines.length);
+  return lines.map((line, index) => (index >= block.startLine - 1 && index < end ? '' : line)).join('\n');
+}
+
+/**
+ * A file as the pipeline reads a TEAM or a MAIN block of it ({@link TeamFile.unit}):
+ * the opener and the `head` lines blanked, the block's lines de-indented, numbers kept.
+ */
+export function blockUnit(lines: string[], block: Block, head: ReadonlySet<string>): string {
+  const childIndent = block.children[0]?.indent ?? 0;
+  const end = blockEnd(block, lines.length);
+  const out = lines.slice();
+  out[block.startLine - 1] = '';
+  // A free block's content gives up no more than its own margin (src/regions.ts).
+  const freeMargins = freeContentMargins(lines);
+  for (let index = block.startLine; index < end; index++) {
+    out[index] = out[index].slice(Math.min(marginOf(out[index]), dedentWidth(childIndent, index, freeMargins)));
+  }
+  for (const child of block.children) {
+    if (child.type === 'line' && head.has(child.keyword)) out[child.line - 1] = '';
+  }
+  return out.join('\n');
+}
+
+/** The 1-based number of the last line a block owns: the line before its last descendant's successor, or EOF. */
+function blockEnd(block: Block, eof: number): number {
+  let last = block.startLine;
+  const walk = (parent: Block): void => {
+    for (const child of parent.children) {
+      if (child.type === 'line') last = Math.max(last, child.line);
+      else { last = Math.max(last, child.startLine); walk(child); }
+    }
+  };
+  walk(block);
+  return last < eof ? last : eof;
+}
+
+/** A line of a lint error, at a file. */
+export interface TeamIssue { file: string; line: number; message: string }
+
+/**
+ * What a team's roster gets wrong: a MEMBER with no agent file in the folder, an
+ * agent file the MEMBER lines leave out, a block named unlike its folder. The
+ * one check of the roster, run by the compiler and by the orchestration.
+ */
+export function teamRosterIssues(team: TeamFile): TeamIssue[] {
+  const issues: TeamIssue[] = [];
+  const files = findAgentFiles(team.root).map(path => ({ path, name: agentNameOf(path) }));
+  const folder = basename(team.root);
+  if (team.name !== folder) {
+    issues.push({ file: team.path, line: team.block.startLine, message: `TEAM ${team.name}: a team is named like its folder — \`${folder}\`` });
+  }
+  const seen = new Set<string>();
+  for (const member of team.members) {
+    if (seen.has(member.name)) issues.push({ file: team.path, line: member.line, message: `MEMBER ${member.name}: listed twice` });
+    seen.add(member.name);
+    if (!files.some(file => file.name === member.name)) {
+      issues.push({ file: team.path, line: member.line, message: `MEMBER ${member.name}: no agent file in \`${folder}/\` declares \`EXPORT AGENT ${member.name}\`` });
+    }
+  }
+  for (const file of files) {
+    if (!seen.has(file.name)) {
+      issues.push({ file: team.path, line: team.block.startLine, message: `TEAM ${team.name}: the agent \`${file.name}\` (${basename(file.path)}) is in the folder but not among its MEMBER lines` });
+    }
+  }
+  return issues;
+}
 
 /** The standalone agents folder under the agents root: `<agentsDir>/standalone`. */
 export function standaloneDir(agentsDir: string): string {
@@ -35,11 +181,17 @@ export interface AgentInfo {
   /**
    * Default input shape (template name). The agent may declare its own via
    * `LENS-IN <template>` in its block; the team-side `LENS-IN <agent> <template>`
-   * override in flows.ap is layered on top by the orchestration reader and wins.
+   * override in the TEAM block is layered on top by the orchestration reader and wins.
    */
   lensIn?: string;
-  /** Role this agent binds via the `AS <role>` header signature. */
-  role?: string;
+  /** Its `BUDGET` tier — what another harness picks its model by (D66); absent when it declares none. */
+  budget?: string;
+  /** The roles this agent binds via the `AS <role>, …` header signature, in order — empty when none. */
+  roles: string[];
+  /** True when the block is a `SKILL` — an agent the adapter writes as a skill. */
+  skill: boolean;
+  /** A skill's APPLIES line: its tags and its perimeter, read by whoever imports it (src/withUse.ts). */
+  applies: { tags: string[]; scopes: string[] };
 }
 
 /** A flat agent file, read once into its orchestration metadata and bundle source. */
@@ -103,10 +255,10 @@ function asInlineDeclaration(block: ExportedBlockBody): string {
   return `${head}:\n${body}`;
 }
 
-/** The AGENT block body prefixed with its header `AS <role>` binding as a top-level line. */
+/** The AGENT block body prefixed with its header `AS <role>, …` binding as a top-level line. */
 function asAgentBody(agent: ExportedBlockBody): string {
-  const role = parseAgentSignature(agent.rest).role;
-  return role ? `AS ${role}\n${agent.body}` : agent.body;
+  const roles = parseAgentSignature(agent.rest).roles;
+  return roles.length ? `AS ${roles.join(', ')}\n${agent.body}` : agent.body;
 }
 
 /**
@@ -127,33 +279,35 @@ function asAgentBody(agent: ExportedBlockBody): string {
 export function readAgentFile(path: string, sources: SourceRegistry = new SourceRegistry()): AgentFile {
   const source = sources.read(path);
   const blocks = exportedBlockBodies(source);
-  const agent = blocks.find(b => b.key === 'AGENT');
+  const agent = blocks.find(block => AGENT_KEYS.has(block.key));
   if (!agent) {
-    throw new Error(`${path}: no EXPORT AGENT block — a flat agent file must declare one`);
+    throw new Error(`${path}: no EXPORT AGENT or EXPORT SKILL block — a flat agent file must declare one`);
   }
-  const role = blocks.find(b => b.key === 'ROLE');
+  const role = blocks.find(block => block.key === 'ROLE');
 
   const info: AgentInfo = {
     name: agent.name,
     about: extractPrimitive(agent.body, 'ABOUT') ?? '',
-    role: parseAgentSignature(agent.rest).role ?? undefined,
+    roles: parseAgentSignature(agent.rest).roles,
     lensIn: extractPrimitive(agent.body, 'LENS-IN') ?? undefined,
+    budget: extractPrimitive(agent.body, 'BUDGET') ?? undefined,
+    skill: agent.key === 'SKILL',
+    applies: parseApplies(extractPrimitives(agent.body, 'APPLIES')),
   };
 
   // Every exported block that is neither the AGENT nor its ROLE is one the
   // agent declares for itself — kept, inlined, in source order.
   const own = blocks
-    .filter(b => b !== agent && b !== role)
+    .filter(block => block !== agent && block !== role)
     .map(asInlineDeclaration);
 
-  const unitSource = [nonExportedSource(source), role ? asInlineRole(role) : '', ...own, asAgentBody(agent)]
+  const unitSource = `${collapseBlankRuns([nonExportedSource(source), role ? asInlineRole(role) : '', ...own, asAgentBody(agent)]
     .filter(Boolean)
-    .join('\n\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim() + '\n';
+    .join('\n\n'))
+    .trim()}\n`;
 
   const lines = source.split(/\r?\n/);
-  const agentSpan = sources.span(path, 'agent', agent.name);
+  const agentSpan = sources.span(path, agent.key, agent.name);
   const span = agentSpan && {
     ...agentSpan,
     lines: [...nonExportedLines(source).map(line => ({ line, text: lines[line - 1] })), ...agentSpan.lines],
@@ -162,15 +316,24 @@ export function readAgentFile(path: string, sources: SourceRegistry = new Source
   return { path, info, unitSource, span };
 }
 
-/** True when a `.ap` source holds at least one `EXPORT AGENT` block. */
-function holdsAgentBlock(source: string): boolean {
-  return exportedBlockBodies(source).some(b => b.key === 'AGENT');
+/** True when a `.ap` source holds at least one exported block of `key`. */
+function holdsBlock(source: string, key: string): boolean {
+  return exportedBlockBodies(source).some(block => block.key === key);
+}
+
+/**
+ * Every skill file under `roots`, recursively: a `.ap` file holding an
+ * `EXPORT SKILL` block. Skills live in a library — where an agent IMPORTs them
+ * FROM — never beside a team's file, so they stay out of the orchestration.
+ */
+export function findSkillFiles(roots: string[]): string[] {
+  return roots.flatMap(apFilesUnder).filter(path => holdsBlock(readFileSync(path, 'utf-8'), 'SKILL'));
 }
 
 /**
  * Every flat agent file directly under `dir`: a `*.ap` file holding an
  * `EXPORT AGENT` block. The ONE discovery walk — a standalone agent and a team
- * member are found the same way (a file sibling of `flows.ap` / `team.ap`).
+ * member are found the same way (a file sibling of the team file / `team.ap`).
  */
 export function findAgentFiles(dir: string): string[] {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
@@ -179,7 +342,7 @@ export function findAgentFiles(dir: string): string[] {
     if (!entry.endsWith('.ap')) continue;
     const path = resolve(dir, entry);
     if (!statSync(path).isFile()) continue;
-    if (holdsAgentBlock(readFileSync(path, 'utf-8'))) out.push(path);
+    if (holdsBlock(readFileSync(path, 'utf-8'), 'AGENT')) out.push(path);
   }
   return out;
 }
@@ -191,6 +354,11 @@ function teamRootsUnder(teamsDir: string): string[] {
     .sort()
     .map(team => resolve(teamsDir, team))
     .filter(teamDir => statSync(teamDir).isDirectory());
+}
+
+/** The names of the teams under `teamsDir` — what a flow's `BY <team>` resolves against. */
+export function teamNamesUnder(teamsDir: string): string[] {
+  return teamRootsUnder(teamsDir).map(root => readTeamFile(root)?.name).filter((name): name is string => !!name);
 }
 
 /**
@@ -225,28 +393,33 @@ export function readAgentInfos(dir: string): AgentInfo[] {
   return findAgentFiles(dir).map(path => readAgentFile(path).info);
 }
 
-/** A team's members: every agent file sibling of its `flows.ap`. */
+/**
+ * A team's members: the agents its MEMBER lines name, in that order, each read
+ * from its file in the folder. A name with no file is left out here — the
+ * roster check ({@link teamRosterIssues}) reports it.
+ */
 export function readTeamMembers(teamRoot: string): AgentInfo[] {
-  return readAgentInfos(teamRoot);
+  const team = readTeamFile(teamRoot);
+  if (!team) return [];
+  const infos = readAgentInfos(teamRoot);
+  return team.members.flatMap(member => infos.filter(info => info.name === member.name));
 }
 
-/** A team's purpose — the ABOUT of its `flows.ap`; '' when absent. */
+/** A team's purpose — the ABOUT of its TEAM block; '' when absent. */
 export function readTeamPurpose(teamRoot: string): string {
-  const flows = resolve(teamRoot, TEAM_FLOWS_FILE);
-  if (!existsSync(flows)) return '';
-  return extractAbout(readFileSync(flows, 'utf-8')) ?? '';
+  return readTeamFile(teamRoot)?.about ?? '';
 }
 
 /**
  * The team root that owns an agent file, or null when the agent is standalone.
- * A directory is a team root only when it holds a `flows.ap` — the single
- * discriminator. With agent files and `flows.ap` as siblings there is no
- * pseudo-root ambiguity: the file's own directory either has a `flows.ap`
- * (team member) or does not (standalone).
+ * A directory is a team root only when it holds a team file (an `EXPORT TEAM`
+ * block) — the single discriminator. With agent files and the team file as
+ * siblings there is no pseudo-root ambiguity: the file's own directory either
+ * has a team file (team member) or does not (standalone).
  */
 export function teamRootForAgentFile(agentFilePath: string): string | null {
   const dir = dirname(resolve(agentFilePath));
-  return existsSync(resolve(dir, TEAM_FLOWS_FILE)) ? dir : null;
+  return teamFileOf(dir) ? dir : null;
 }
 
 /** The agent name a flat file declares (its `EXPORT AGENT <name>` block), or the basename. */

@@ -7,7 +7,7 @@
  * - strategyFor lookup
  * - allRunnables / resolveRunTarget
  */
-import { strict as assert } from 'assert';
+import { strict as assert } from 'node:assert';
 
 const {
   defaults,
@@ -128,7 +128,7 @@ function makeEntry(kind, name) {
   return {
     kind, name, about: null, body: '',
     path: `/lib/${kind}/${name}.${kind}.ap`,
-    tags: [], breadcrumb: [], breadcrumbSegments: [],
+    tags: [],
   };
 }
 

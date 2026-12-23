@@ -7,10 +7,11 @@
  * to; ASK and COMPUTE take INTO like DO. A star with a `!` is an error (a
  * condition has one judge), and a starred condition reads at least one variable.
  */
-import { strict as assert } from 'assert';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
+import { strict as assert } from 'node:assert';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { teamSource } from './helpers/team.mjs';
 
 const { lexRaw } = await import('../dist/src/lexer.js');
 const { lintFile } = await import('../dist/src/lint.js');
@@ -39,25 +40,34 @@ const refNameOf = shape => shape?.ref?.target?.split('/').pop();
   assert.equal(splitBy('sort by name'), null, 'a lowercase by is prose');
 }
 
-// --- the tree renderer (playbooks, team routing) says the same as the document ---
+// --- the tree renderer (standalone files, team routing) says the same as the document ---
 assert.equal(renderTree('WHEN asked:\n    IF** {{a}} is odd:\n        DO  stop\n    UNTIL* {{b}} holds:\n        DO  retry\n    ASK  explain it BY legal\n    ASK  summarise it'), [
   'When asked:',
   '    If {{a}} is odd — a program decides:',
   '        Do stop',
   '    Until {{b}} holds — a delegate decides:',
   '        Do retry',
-  '    Ask a delegate to:',
-  '    - explain it — delegate: `legal`',
+  '    Ask:',
+  '    - explain it — ask `legal`',
   '    - summarise it',
 ].join('\n'));
 
 const tmp = mkdtempSync(join(tmpdir(), 'ap-executors-'));
-const write = (file, lines) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, lines.join('\n') + '\n'); return file; };
+const write = (file, lines) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, `${lines.join('\n')}\n`); return file; };
 try {
   const lib = join(tmp, 'library');
   mkdirSync(lib, { recursive: true });
   const dir = join(tmp, 'agents', 'standalone');
+  /** The variables the clerk sees: a module of the library exporting each `VAR` line, imported by the agent. */
+  let varNames = [];
+  const setVars = (lines, root = lib) => {
+    varNames = lines.map(l => /^VAR\s+([^\s=]+)/.exec(l)[1]);
+    // A module that types a variable imports its template: the variable carries its type wherever it is imported.
+    const types = [...new Set(lines.flatMap(l => / AS (\S+)$/.exec(l)?.[1] ?? []))];
+    write(join(root, 'vars', 'clerk.ap'), [...types.map(t => `IMPORT ${t} FROM @main.templates`), ...lines.map(l => `EXPORT ${l}`)]);
+  };
   const agent = (...when) => [
+    `IMPORT ${varNames.join(', ')} FROM @main.vars`,
     'EXPORT AGENT clerk AS clerk-role:',
     '    ABOUT    clerk',
     '    MANDATE  handle invoices',
@@ -68,46 +78,48 @@ try {
     '    ABOUT   a clerk',
     '    ALWAYS  check twice',
   ];
-  write(join(dir, 'vars.ap'), ['VAR pdf_text', 'VAR contract', 'VAR lines', 'VAR risks', 'VAR totals', 'VAR document_total']);
+  setVars(['VAR pdf_text', 'VAR contract', 'VAR lines', 'VAR risks', 'VAR totals', 'VAR document_total']);
 
   // --- the lint: the forms are accepted where DO is; a star with a `!`, a COMPUTE with BY, a BY before INTO are errors ---
   {
-    const lint = lines => lintFile(join(dir, 'clerk.ap'), agent(...lines).join('\n') + '\n').map(e => e.message);
+    const lint = lines => lintFile(join(dir, 'clerk.ap'), `${agent(...lines).join('\n')}\n`).map(e => e.message);
     assert.deepEqual(lint([
-      'ASK      read the invoice lines from {{pdf_text}} INTO lines',
-      'ASK      check the clauses of {{contract}} INTO risks BY legal-reviewer',
+      'ASK read the invoice lines from {{pdf_text}} INTO lines',
+      'ASK check the clauses of {{contract}} INTO risks BY legal-reviewer',
       'COMPUTE  group {{lines}} by VAT rate INTO totals',
       'IF** {{totals}} differ from {{document_total}}:',
       '    DO  write to the supplier',
-      'UNTIL* {{risks}} are all reviewed:',
+      'UNTIL* {{risks}} are all reviewed MAX 3:',
       '    DO  review the next risk',
     ]), [], 'ASK, COMPUTE, INTO, BY and starred heads lint clean');
     assert.deepEqual(lint(['IF!* {{totals}} is odd:', '    DO  x']), [
       '`IF!*` is not allowed — a condition has one judge: write IF! / IF!! (a judge decides) or IF* / IF** (a delegate or a program decides): "IF!* {{totals}} is odd:"',
     ]);
     assert.deepEqual(lint(['UNTIL**! {{totals}} is odd:', '    DO  x']).length, 1, 'stars then bangs too');
-    assert.deepEqual(lint(['COMPUTE  sum {{lines}} BY quick']), ['BY ends only an ASK line — COMPUTE is carried out by a program']);
-    assert.deepEqual(lint(['ASK  check {{contract}} BY legal INTO risks']), ['BY legal must end the ASK line — write `ASK … INTO <name> BY legal`']);
+    assert.deepEqual(lint(['COMPUTE  sum {{lines}} BY quick']), ['BY ends only an ASK, a DELEGATE or a FORK line — COMPUTE is carried out by a program']);
+    assert.deepEqual(lint(['ASK  check {{contract}} BY legal INTO risks']), ['ASK: INTO comes right after the task — write `ASK <question> INTO <name> BY <agent>`']);
+    // A DELEGATE is a flow's: in an agent, the build says to ask (delegationSiteErrors), and the lint accepts the line itself.
+    assert.deepEqual(lint(['DELEGATE  check {{contract}} INTO risks BY legal']), []);
     assert.deepEqual(lint(['RUN  check INTO risks']), [], 'RUN takes an INTO: its procedure\'s result');
   }
 
   // --- the document and the md: who carries out each line ---
   {
     const file = write(join(dir, 'clerk.ap'), agent(
-      'ASK      read the invoice lines from {{pdf_text}} INTO lines',
-      'ASK      check the clauses of {{contract}} INTO risks BY legal-reviewer',
+      'ASK read the invoice lines from {{pdf_text}} INTO lines',
+      'ASK check the clauses of {{contract}} INTO risks BY legal-reviewer',
       'COMPUTE  group {{lines}} by VAT rate INTO totals',
       'COMPUTE  round the totals',
       'IF** {{totals}} differ from {{document_total}}:',
       '    DO  write to the supplier',
-      'UNTIL* {{risks}} are all reviewed:',
+      'UNTIL* {{risks}} are all reviewed MAX 3:',
       '    DO  review the next risk',
     ));
-    const opts = { agentName: 'clerk', agentFile: file, agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false }, varsFiles: [{ path: join(dir, 'vars.ap'), level: 'agent' }] };
+    const opts = { agentName: 'clerk', agentFile: file, agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false } };
     const { body, structure } = await bundleAgentObject(opts);
     const text = l => [l.primitive, l.text];
     assert.deepEqual(structure.lines('ASK').map(text), [['ASK', 'read the invoice lines from {{pdf_text}}'], ['ASK', 'check the clauses of {{contract}}']],
-      'an ASK line\'s text keeps neither its INTO nor its BY');
+      'a ASK line\'s text keeps neither its INTO nor its BY');
     assert.deepEqual(structure.lines('COMPUTE').map(text), [['COMPUTE', 'group {{lines}} by VAT rate'], ['COMPUTE', 'round the totals']]);
     const nodes = structure.lines().filter(l => ['ASK', 'COMPUTE', 'IF', 'UNTIL'].includes(l.primitive));
     const json = JSON.parse(structure.asJson());
@@ -119,13 +131,13 @@ try {
     assert.equal(nodes.length, 6);
     const plain = body.replace(/ \(read its value: `[^`]*`\)/g, '').replace(/node \S+\.apx/g, 'apx');
     for (const line of [
-      'Ask a delegate to read the invoice lines from `pdf_text`',
-      'Ask a delegate to check the clauses of `contract` — delegate: `legal-reviewer`',
+      'Ask: read the invoice lines from `pdf_text`',
+      'Ask: check the clauses of `contract` — ask `legal-reviewer`',
       'Have a program group `lines` by VAT rate',
       'Have a program round the totals',
       'If `totals` differ from `document_total` — a program decides — `apx run exe-',
-      'Until `risks` are all reviewed — a delegate decides — hand it over its input and the shape of its answer, both from `apx input exe-',
-      'Ask a delegate to read the invoice lines from `pdf_text` — delegate: `quick` — hand it over its input and the shape of its answer, both from `apx input exe-',
+      'Until `risks` are all reviewed — a delegate decides — hand it over its input and the shape of its answer, both from `apx delegate input exe-',
+      'Ask: read the invoice lines from `pdf_text` — ask `quick` — hand it over its input and the shape of its answer, both from `apx delegate input exe-',
       'Have a program group `lines` by VAT rate — `apx run exe-',
     ]) assert.ok(plain.includes(line), `the md says: ${line}`);
     assert.ok(!/store the result as `(lines|risks|totals)`/.test(plain), 'answer / run store the result: no set to tell');
@@ -139,7 +151,7 @@ try {
     assert.deepEqual(splitExecutorMark('PROCEDURE**'), { word: 'PROCEDURE', executor: 2 });
     assert.deepEqual(splitExecutorMark('PROCEDURE'), { word: 'PROCEDURE', executor: 0 });
     write(join(lib, 'procedures', 'totals.ap'), [
-      'EXPORT PROCEDURE** vat-totals:', '    ABOUT  totals by VAT rate', '    DO  group {{lines}} by VAT rate',
+      'IMPORT lines FROM @main.vars', '', 'EXPORT PROCEDURE** vat-totals:', '    ABOUT  totals by VAT rate', '    DO  group {{lines}} by VAT rate',
       '    IF {{lines}} has an exempt line:', '        DO  add the stamp duty', '    COMPUTE  round every row to the cent',
     ]);
     assert.deepEqual(lintFile(join(lib, 'procedures', 'totals.ap'), readFileSync(join(lib, 'procedures', 'totals.ap'), 'utf-8')), [], 'an exported PROCEDURE** lints clean');
@@ -147,11 +159,11 @@ try {
       ['`POLICY*`: only a PROCEDURE head takes an executor mark — a delegate (*) or a program (**) carries its body out']);
     const procs = body => write(join(dir, 'clerk.ap'), [
       'IMPORT vat-totals FROM @main.procedures', '',
-      ...agent('RUN  vat-totals', 'ASK  explain {{lines}}', 'DO  file it'), '',
+      ...agent('RUN  vat-totals', 'ASK  explain {{lines}} INTO risks', 'DO  file it'), '',
       ...body,
       '', 'PROCEDURE chat:', '    DO  talk to the user',
     ]);
-    const opts = { agentName: 'clerk', agentFile: join(dir, 'clerk.ap'), agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false }, varsFiles: [{ path: join(dir, 'vars.ap'), level: 'agent' }] };
+    const opts = { agentName: 'clerk', agentFile: join(dir, 'clerk.ap'), agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false } };
     procs(['PROCEDURE* tidy:', '    DO  tidy {{lines}}', '    COMPUTE  count {{lines}} INTO totals', '    IF** {{totals}} is zero:', '        DO  stop', '    RUN  vat-totals']);
     const { body, structure } = await bundleAgentObject(opts);
     const proc = name => structure.all().find(b => b.kind === 'procedure' && b.name === name);
@@ -171,7 +183,7 @@ try {
     assert.ok(plain.includes('A delegate carries out this procedure — never carry it out yourself.\nDo tidy `lines`'));
     assert.ok(plain.includes('If `lines` has an exempt line — a program decides:'), 'an unmarked condition inside PROCEDURE** is the program\'s too, and says so');
 
-    procs(['PROCEDURE** messy:', '    DO  sum {{lines}}', '    ASK  explain {{lines}}', '    IF* {{lines}} look odd:', '        DO  flag them',
+    procs(['PROCEDURE** messy:', '    DO  sum {{lines}}', '    ASK  explain {{lines}} INTO risks', '    IF* {{lines}} look odd:', '        DO  flag them',
       '    IF! {{lines}} are complete:', '        DO  go on', '    RUN  chat']);
     const messages = await bundleAgentObject(opts).then(() => [], e => e.message.split('\n').slice(1).map(l => l.replace(/^error\s+\S+\s+/, '')));
     assert.deepEqual(messages.sort(), [
@@ -187,17 +199,17 @@ try {
   // --- COMPUTE <name>: a procedure a program carries out, in three required sections ---
   {
     write(join(lib, 'templates', 'dose-result.ap'), [
-      'EXPORT TEMPLATE dose-result:', '    ABOUT  a dose', '    SLOTS:', '        mg:  NUMBER  "mg"', '        ml:  NUMBER  "ml"', '    BODY:', '        {mg} mg, {ml} ml',
+      'EXPORT TEMPLATE dose-result:', '    ABOUT  a dose', '    SLOTS:', '        mg:  NUMBER  "mg"', '        ml:  NUMBER  "ml"', '    BODY:', '        {mg} mg, {ml} ml', '    :BODY',
     ]);
     const DOSE = [
-      'IMPORT dose-result FROM @main.templates', '',
+      'IMPORT dose-result FROM @main.templates', 'IMPORT weight_kg, mg_per_kg, mg_per_ml FROM @main.vars',
       'EXPORT COMPUTE dose:', '    ABOUT  pediatric dose by weight', '    NEVER  read a file, the network or the clock',
       '    REQUIRE:', '        MUST  {{weight_kg}} be between 2 and 80, bounds included', '        IF {{mg_per_ml}} is given:', '            MUST  it be above 0',
       '    RETURN AS dose-result:', '        DO  mg = {{weight_kg}} × {{mg_per_kg}}', '        DO  ml = mg / {{mg_per_ml}}',
       '    ENSURE:', '        MUST  ml be rounded half up to 2 decimals',
     ];
     const doseFile = write(join(lib, 'procedures', 'dose.ap'), DOSE);
-    const lintDose = lines => lintFile(doseFile, lines.join('\n') + '\n').map(e => e.message);
+    const lintDose = lines => lintFile(doseFile, `${lines.join('\n')}\n`).map(e => e.message);
     assert.deepEqual(lintDose(DOSE), [], 'a COMPUTE block lints clean');
     assert.deepEqual(lintDose(DOSE.slice(0, 12)), ['COMPUTE `dose` needs its ENSURE section — REQUIRE:, RETURN AS <template>: and ENSURE:, in this order']);
     assert.deepEqual(lintDose(DOSE.map(l => l.replace('RETURN AS dose-result:', 'RETURN:'))), ['RETURN in COMPUTE `dose` needs its result shape — write `RETURN AS <template>:`']);
@@ -210,9 +222,9 @@ try {
     assert.deepEqual(lintFile(join(lib, 'procedures', 'p.ap'), 'EXPORT PROCEDURE p:\n    ABOUT  x\n    ENSURE:\n        MUST  be fine\n    DO  y\n').map(e => e.message),
       ['ENSURE is a section of a COMPUTE block — found inside PROCEDURE']);
 
-    write(join(dir, 'vars.ap'), ['VAR pdf_text', 'VAR contract', 'VAR lines', 'VAR risks', 'VAR totals', 'VAR document_total', 'VAR weight_kg', 'VAR mg_per_kg', 'VAR mg_per_ml', 'VAR result']);
+    setVars(['VAR pdf_text', 'VAR contract', 'VAR lines', 'VAR risks', 'VAR totals', 'VAR document_total', 'VAR weight_kg', 'VAR mg_per_kg', 'VAR mg_per_ml', 'VAR result']);
     write(join(dir, 'clerk.ap'), ['IMPORT dose FROM @main.procedures', '', ...agent('VAR result:', '    RUN  dose', 'DO  show {{result}} to the doctor')]);
-    const opts = { agentName: 'clerk', agentFile: join(dir, 'clerk.ap'), agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false }, varsFiles: [{ path: join(dir, 'vars.ap'), level: 'agent' }] };
+    const opts = { agentName: 'clerk', agentFile: join(dir, 'clerk.ap'), agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false } };
     const { body, structure } = await bundleAgentObject(opts);
     const dose = structure.all().find(b => b.name === 'dose');
     assert.equal(dose.kind, 'procedure', 'a COMPUTE block is a procedure…');
@@ -242,20 +254,20 @@ try {
       'It guarantees on its result:',
       '    It ensures that ml be rounded half up to 2 decimals',
     ], 'the md: rules on top, when it refuses, what it computes, what it guarantees');
-    write(join(dir, 'vars.ap'), ['VAR pdf_text', 'VAR contract', 'VAR lines', 'VAR risks', 'VAR totals', 'VAR document_total']);
+    setVars(['VAR pdf_text', 'VAR contract', 'VAR lines', 'VAR risks', 'VAR totals', 'VAR document_total']);
   }
 
   // --- the contracts: what each delegate or program receives and answers (meta.executors) ---
   {
-    write(join(dir, 'vars.ap'), ['VAR tolerance = 0.01', 'VAR pdf_text', 'VAR totals', 'VAR document_total', 'VAR weight_kg', 'VAR mg_per_kg', 'VAR mg_per_ml', 'VAR result AS dose-result', 'VAR flag']);
+    setVars(['VAR tolerance = 0.01', 'VAR pdf_text', 'VAR totals', 'VAR document_total', 'VAR weight_kg', 'VAR mg_per_kg', 'VAR mg_per_ml', 'VAR result AS dose-result', 'VAR flag']);
     write(join(dir, 'clerk.ap'), ['IMPORT dose FROM @main.procedures', '', ...agent(
-      'ASK      read the document total from {{pdf_text}} INTO document_total',
+      'ASK read the document total from {{pdf_text}} INTO document_total',
       'COMPUTE  estimate a dose from {{weight_kg}} INTO result',
       'IF** {{totals}} differ from {{document_total}} by more than {{tolerance}}:',
       '    DO  write to the supplier',
       'VAR result:', '    RUN  dose',
     ), '', 'PROCEDURE* check:', '    DO  look at {{pdf_text}}', '    COMPUTE  count the lines of {{pdf_text}} INTO flag', '    IF* {{flag}} is odd:', '        DO  say so']);
-    const opts = { agentName: 'clerk', agentFile: join(dir, 'clerk.ap'), agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false }, varsFiles: [{ path: join(dir, 'vars.ap'), level: 'agent' }] };
+    const opts = { agentName: 'clerk', agentFile: join(dir, 'clerk.ap'), agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false } };
     const { structure } = await bundleAgentObject(opts);
     const specs = Object.values(structure.meta.executors);
     assert.ok(Object.keys(structure.meta.executors).every(id => /^exe-[0-9a-f]{8}$/.test(id)), 'ids are exe-…');
@@ -282,7 +294,7 @@ try {
     assert.equal(find('line', 'count the lines').executor, 2, 'a COMPUTE inside PROCEDURE* raises: its own contract');
     assert.ok(!find('condition', '{{flag}}'), 'IF* inside PROCEDURE* is the procedure\'s own work');
     assert.ok(!find('line', 'look at'), 'a DO is never a contract');
-    write(join(dir, 'vars.ap'), ['VAR pdf_text', 'VAR contract', 'VAR lines', 'VAR risks', 'VAR totals', 'VAR document_total']);
+    setVars(['VAR pdf_text', 'VAR contract', 'VAR lines', 'VAR risks', 'VAR totals', 'VAR document_total']);
   }
 
   // --- ASK … BY: a standalone agent or a team; a team member only from inside its own team ---
@@ -290,12 +302,12 @@ try {
     const proj = join(tmp, 'proj');
     const member = (dir, name) => write(join(proj, dir, `${name}.ap`), [
       `EXPORT AGENT ${name} AS ${name}-role:`, `    ABOUT    ${name}`, '    MANDATE  do the work',
-      '    WHEN asked:', `        ASK  check the contract BY {target}`, '', `ROLE ${name}-role:`, '    ABOUT   a worker', '    ALWAYS  do the work',
+      '    VAR verdict', '    WHEN asked:', `        ASK  check the contract INTO verdict BY {target}`, '', `ROLE ${name}-role:`, '    ABOUT   a worker', '    ALWAYS  do the work',
     ]);
     write(join(proj, 'agent-pack.config.mjs'), ['export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],", '};']);
     mkdirSync(join(proj, 'library'), { recursive: true });
-    write(join(proj, 'agents', 'teams', 'legal', 'flows.ap'), ['# legal', 'ABOUT  the legal team']);
-    write(join(proj, 'agents', 'teams', 'ops', 'flows.ap'), ['# ops', 'ABOUT  the ops team']);
+    write(join(proj, 'agents', 'teams', 'legal', 'legal.ap'), ['# legal', ...teamSource('legal', ['reader', 'scribe'], ['ABOUT  the legal team'])]);
+    write(join(proj, 'agents', 'teams', 'ops', 'ops.ap'), ['# ops', ...teamSource('ops', ['bot'], ['ABOUT  the ops team'])]);
     const prevCwd = process.cwd();
     process.chdir(proj);
     try {
@@ -319,15 +331,6 @@ try {
       process.chdir(prevCwd);
     }
   }
-  // --- an imported playbook: its `COMPUTE …` line (no colon) stays a line, never a COMPUTE block ---
-  {
-    write(join(lib, 'playbooks', 'triage.ap'), ['EXPORT PLAYBOOK triage:', '    ABOUT  triage an issue', '    DO     read the issue', '    COMPUTE  count the comments of the issue']);
-    const file = write(join(dir, 'triager.ap'), ['IMPORT triage FROM @main.playbooks', '', 'EXPORT AGENT triager:', '    ABOUT    triager', '    MANDATE  triage']);
-    const { body, structure } = await bundleAgentObject({ agentName: 'triager', agentFile: file, agentDir: dir, libraryRoot: lib, libraryRoots: [lib], libraries: { '@main': lib }, bundleConfig: { runtime: false } });
-    assert.ok(body.includes('Have a program count the comments of the issue'), body);
-    assert.ok(!structure.byKind('procedure').some(b => b.name === 'count'), 'no procedure named after the line\'s first word');
-  }
-
   // --- the judge: a #executed rule judges only what a delegate or a program carries out, a #program rule only a program's,
   // an #agent rule only the agent's own ---
   {
@@ -335,16 +338,16 @@ try {
     write(join(proj, 'agent-pack.config.mjs'), ['export default {', "  libraryRoot: 'library',", "  agentsDir: 'agents',", "  adapters: ['claude-code'],",
       "  judge: { adapter: { type: 'judge', name: 'fake', ask: (...a) => globalThis.__executedAsk(...a) } },", '};']);
     const rule = (name, tag, force = 'NEVER', layout = '{line}') => write(join(proj, 'library', 'templates', `${name}.ap`), [
-      `EXPORT TEMPLATE ${name}:`, '  ABOUT  test rule', `  TAGS   #judge ${tag}`, '  SLOTS:', '    line: TEXT  "a line"', `      ${force}  name a planet`, '  BODY:', `    ${layout}`,
+      `EXPORT TEMPLATE ${name}:`, '  ABOUT  test rule', `  APPLIES   #judge, ${tag}`, '  SLOTS:', '    line: TEXT  "a line"', `      ${force}  name a planet`, '  BODY:', `    ${layout}`, '  :BODY',
     ]);
     rule('t-executed', '#executed');
     rule('t-program', '#program');
     rule('t-agent', '#agent', 'SHOULD-NOT', 'DO {line}');
-    write(join(proj, 'library', 'templates', 'r.ap'), ['EXPORT TEMPLATE r:', '  ABOUT  r', '  SLOTS:', '    v:  NUMBER  "v"', '  BODY:', '    {v}']);
-    write(join(proj, 'agents', 'standalone', 'vars.ap'), ['VAR a', 'VAR b']);
+    write(join(proj, 'library', 'templates', 'r.ap'), ['EXPORT TEMPLATE r:', '  ABOUT  r', '  SLOTS:', '    v:  NUMBER  "v"', '  BODY:', '    {v}', '  :BODY']);
+    setVars(['VAR a', 'VAR b', 'VAR c'], join(proj, 'library'));
     write(join(proj, 'agents', 'standalone', 'clerk.ap'), [
       'IMPORT r FROM @main.templates', '',
-      ...agent('DO  talk to the user', 'ASK  summarise {{a}}', 'IF** {{b}} is odd:', '    DO  say so', 'RUN  twice'), '',
+      ...agent('DO  talk to the user', 'ASK  summarise {{a}} INTO c', 'IF** {{b}} is odd:', '    DO  say so', 'RUN  twice'), '',
       'PROCEDURE* soft:', '    DO  look at {{a}}', '',
       'COMPUTE twice:', '    REQUIRE:', '        MUST  {{b}} be a number', '    RETURN AS r:', '        DO  v = 2 × {{b}}', '    ENSURE:', '        MUST  v be even',
     ]);
@@ -358,7 +361,7 @@ try {
     try {
       const config = await loadConfig([]);
       const run = openJudgeRun(config, proj);
-      await bundleAgentObjectFromConfig('clerk', config, { judge: run, varsFiles: [{ path: join(proj, 'agents', 'standalone', 'vars.ap'), level: 'agent' }] });
+      await bundleAgentObjectFromConfig('clerk', config, { judge: run });
       await finishJudgeRun(run, { prune: false });
       assert.deepEqual(seen['t-executed'].sort(), ['b is odd', 'b be a number', 'look at a', 'summarise a', 'v = 2 × b', 'v be even'].sort(),
         '#executed: the ASK, the IF**, the PROCEDURE* body and every COMPUTE section — never the agent\'s DO, never a RUN');

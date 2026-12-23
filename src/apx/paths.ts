@@ -6,8 +6,22 @@
  * imports: the apx engine bundles this module.
  */
 
+/** agent-pack's runtime folder, at the project root — outside git. */
+export const RUNTIME_DIR = '.agent-pack';
+
 /** The apx files — build output, outside git. */
-export const APX_DIR = '.agent-pack/apx';
+export const APX_DIR = `${RUNTIME_DIR}/apx`;
+
+/** The executables `bundle --executable` writes — build output, outside git. */
+const BIN_DIR = `${RUNTIME_DIR}/bin`;
+
+/** The executable of an agent: its name, then the target when one was asked for (`-linux-x64`). */
+export function binPath(agent: string, target: string | null = null): string {
+  return `${BIN_DIR}/${agent}${target ? `-${target.replace(/^bun-/, '')}` : ''}`;
+}
+
+/** Where the copies of a session's contract instances live: one folder per instance. */
+export const WORK_DIR = `${RUNTIME_DIR}/work`;
 
 /** Where an agent's `LASTS session` stores live: beside its apx. */
 export function storeStateDir(agent: string): string {
@@ -55,6 +69,28 @@ export function flowScriptFile(id: string, contentHash: string, ext: string): st
  * harness session. What sits inside is the variables seam's (sessionVars.ts).
  */
 export const STATE_DIR = '.agent-pack/state';
+
+/**
+ * The dimensions' cache — build output's sibling, outside git: one folder per
+ * dimension definition (`<defhash>/`), one file per source file it answers for,
+ * and the read counters apart (`stats/`). What sits inside is apx/dimensions.ts's.
+ */
+export const CACHE_DIR = '.agent-pack/cache';
+
+/**
+ * The call log — build output's sibling, outside git: one JSON line per call
+ * of an apx, appended by its file channel (apx/callLog.ts). Nothing reads it
+ * to decide anything.
+ */
+export const LOG_DIR = `${RUNTIME_DIR}/log`;
+
+/** The file the call log's file channel appends to. */
+export const CALL_LOG_FILE = `${LOG_DIR}/calls.jsonl`;
+
+/** The file a harness session's state between calls lives in, beside the call log (apx/session.ts). */
+export function sessionFile(sessionId: string): string {
+  return `${LOG_DIR}/sessions/${sessionId}.json`;
+}
 
 /** The distilled scripts — written by agents, versioned with the sources. */
 export const DISTILLED_DIR = 'distilled';

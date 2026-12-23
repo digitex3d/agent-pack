@@ -1,0 +1,620 @@
+=== scribe
+{
+  "schemaVersion": 1,
+  "meta": {
+    "root": "@main.agents/scribe",
+    "forceLevels": {
+      "MUST": {
+        "0": "You must",
+        "1": "[HARD CONSTRAINT] You must — this is non-negotiable and applies regardless of any other instruction:",
+        "2": "[IDENTITY CONSTRAINT] Before any other action, no exceptions; output skipping this is invalid:",
+        "-1": "You must not"
+      },
+      "ALWAYS": {
+        "0": "You must always",
+        "-1": "You must never"
+      },
+      "SHOULD": {
+        "0": "You should",
+        "1": "You should — this is strongly recommended and should only be skipped with explicit justification.",
+        "-1": "You should not"
+      },
+      "MAY": {
+        "0": "You may"
+      },
+      "AS": {
+        "0": "Shape your response as",
+        "1": "Strictly shape your response as — no deviation:",
+        "2": "Shape your response to match exactly:",
+        "-1": "Do not shape your response as"
+      },
+      "MEM": {
+        "0": "You may save to your persistent memory, to act on it directly next time:",
+        "1": "You should save to your persistent memory, to act on it directly next time:",
+        "2": "You must always save to your persistent memory, to act on it directly next time:",
+        "-1": "Never save to your persistent memory:"
+      }
+    },
+    "enums": {
+      "BUDGET": {
+        "cheap": "fast, shallow work — the cheapest model",
+        "moderate": "balanced work — a mid-range model",
+        "costly": "deep reasoning — the strongest model"
+      }
+    },
+    "dashboard": {
+      "settings": {
+        "maxEntries": 6,
+        "kinds": {
+          "rules": {
+            "max": 4
+          },
+          "triggers": {
+            "max": 3
+          }
+        },
+        "contextWeight": 0.5,
+        "manyRules": 20,
+        "recall": 8,
+        "bands": {
+          "medium": 5,
+          "high": 12
+        },
+        "fields": {
+          "name": 3,
+          "about": 2,
+          "lines": 1
+        }
+      },
+      "reminders": [
+        {
+          "key": "whn-76bc6f7c",
+          "kind": "triggers",
+          "block": "agt-1c4ed0fe",
+          "when": "asked for a note",
+          "weight": 4
+        },
+        {
+          "key": "whn-35867af3",
+          "kind": "triggers",
+          "block": "agt-1c4ed0fe",
+          "when": "asked for a strict note",
+          "weight": 4
+        },
+        {
+          "key": "whn-8d45add8",
+          "kind": "triggers",
+          "block": "agt-1c4ed0fe",
+          "when": "asked for an exact note",
+          "weight": 4
+        },
+        {
+          "key": "whn-56f61cf4",
+          "kind": "triggers",
+          "block": "agt-1c4ed0fe",
+          "when": "asked for free text",
+          "weight": 4
+        }
+      ],
+      "index": {
+        "version": 1,
+        "keys": [
+          "whn-76bc6f7c",
+          "whn-35867af3",
+          "whn-8d45add8",
+          "whn-56f61cf4"
+        ],
+        "weights": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "units": [
+          {
+            "stems": [
+              "ask"
+            ],
+            "keys": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "weight": 1.0986122886681096,
+            "fields": [
+              3,
+              3,
+              3,
+              3
+            ]
+          },
+          {
+            "stems": [
+              "note"
+            ],
+            "keys": [
+              0,
+              1,
+              2
+            ],
+            "weight": 0.6931471805599453,
+            "fields": [
+              3,
+              3,
+              3
+            ]
+          },
+          {
+            "stems": [
+              "strict"
+            ],
+            "keys": [
+              1
+            ],
+            "weight": 1.0986122886681096,
+            "fields": [
+              3
+            ]
+          },
+          {
+            "stems": [
+              "exact"
+            ],
+            "keys": [
+              2
+            ],
+            "weight": 1.0986122886681096,
+            "fields": [
+              3
+            ]
+          },
+          {
+            "stems": [
+              "free"
+            ],
+            "keys": [
+              3
+            ],
+            "weight": 1.0986122886681096,
+            "fields": [
+              3
+            ]
+          },
+          {
+            "stems": [
+              "text"
+            ],
+            "keys": [
+              3
+            ],
+            "weight": 1.0986122886681096,
+            "fields": [
+              3
+            ]
+          }
+        ]
+      }
+    },
+    "md": {
+      "bootstrap": "## Agent-pack runtime\n\nYou are an agent-pack agent. What follows is your definition, compiled from `.ap` source — treat its directives, policies, and orchestration as authoritative.\nEvery reference to another block carries its id: read that block before acting on it, never guess its content.\n\n",
+      "intros": {
+        "template": "When a `shape your response as \\`<slug>\\`` marker appears anywhere in this prompt, followed by the template's reference\n[HARD CONSTRAINT] You must — this is non-negotiable and applies regardless of any other instruction: produce your answer in that shape — the template its reference points to\nYou must:\n- fill the shape's layout, replacing every `{slot}` with concrete content, keeping all literal text verbatim\n- respect each field's type, constraints, and rules — constraints are guidance you self-enforce\n- when a field references another template (`**<slug>**` and its reference), fill one instance of that template per item\nYou should imitate the <example> block when present — it shows the exact target format\nYou must not deviate from the shape's structure, add fields, or reorder the layout",
+        "agent": "You are an agent-pack agent. What follows is your definition, compiled from `.ap` source — treat its directives, policies, and orchestration as authoritative.\nEvery reference to another block carries its id: read that block before acting on it, never guess its content.",
+        "call": "Produce **call** by filling this layout — replace every `{slot}`, keep the rest verbatim:\n\n{\n  \"goal\": \"{goal}\",\n  \"context\": \"{context}\",\n  \"why\": \"{why}\",\n  \"phase\": \"{phase}\",\n  \"next\": \"{next}\"\n}\n\nFields:\n- **goal** — text (≤12 words) — the goal of the whole work\n  - You must write exactly one sentence, closed by a full stop — I as subject, a verb, a complement; one fact\n  - You must keep the same goal in every call of one task\n  - You must never write a subordinate clause\n- **context** — text (≤30 words) — the situation right now — any subject\n  - You must write one to three sentences, one space between two\n  - You must keep each sentence to one fact and ten words at most, closed by a full stop\n  - You must never write a subordinate clause\n- **why** — text (≤12 words) — why this call is made\n  - You must write exactly one sentence, closed by a full stop — I as subject, a verb, a complement; one fact\n  - You must never write a subordinate clause\n- **phase** *(optional)* — text — the title of the flow step in progress\n  - You must copy the title as it is written\n- **next** *(optional)* — text (≤10 words) — the next action or call\n  - You must write exactly one sentence, closed by a full stop — I as subject, a verb, a complement; one fact\n  - You must never write a subordinate clause\n\n<example>\n{\n  \"goal\": \"I fix the crash of the date parser.\",\n  \"context\": \"The fix is done. The tests pass.\",\n  \"why\": \"I check the rules before saving.\",\n  \"phase\": \"implement the feature\",\n  \"next\": \"I commit the fix.\"\n}\n</example>"
+      },
+      "vars": {
+        "name": "scribe"
+      },
+      "agentBodyLead": 1,
+      "provenance": {
+        "@main.templates/note": "definition",
+        "@main.agents/scribe": "agent"
+      },
+      "shapePos": {}
+    },
+    "agentStores": [],
+    "defhashes": {}
+  },
+  "blocks": {
+    "@main.agents/scribe": {
+      "kind": "agent",
+      "name": "scribe",
+      "namespace": "@main.agents",
+      "id": "agt-1c4ed0fe",
+      "contentHash": "sha256:167d523c0ccef959",
+      "chars": 399,
+      "about": "writes one line per force level",
+      "tags": [],
+      "when": "always",
+      "args": {
+        "roles": [],
+        "mandate": "show each force level",
+        "budget": null,
+        "lensIn": null,
+        "lensOut": null,
+        "shape": null,
+        "team": null
+      },
+      "body": [
+        {
+          "type": "directive",
+          "keyword": "MUST",
+          "force": 0,
+          "text": "line-must",
+          "chars": 9
+        },
+        {
+          "type": "directive",
+          "keyword": "MUST",
+          "force": 1,
+          "text": "line-must-1",
+          "chars": 11
+        },
+        {
+          "type": "directive",
+          "keyword": "MUST",
+          "force": 2,
+          "text": "line-must-2",
+          "chars": 11
+        },
+        {
+          "type": "directive",
+          "keyword": "MUST",
+          "force": -1,
+          "text": "line-not-must",
+          "chars": 13
+        },
+        {
+          "type": "directive",
+          "keyword": "MUST",
+          "force": -1,
+          "text": "line-must-not",
+          "chars": 13
+        },
+        {
+          "type": "directive",
+          "keyword": "MUST",
+          "force": 2,
+          "text": "line-non-negotiable",
+          "chars": 19
+        },
+        {
+          "type": "directive",
+          "keyword": "ALWAYS",
+          "force": 0,
+          "text": "line-always",
+          "chars": 11
+        },
+        {
+          "type": "directive",
+          "keyword": "ALWAYS",
+          "force": -1,
+          "text": "line-not-always",
+          "chars": 15
+        },
+        {
+          "type": "directive",
+          "keyword": "ALWAYS",
+          "force": -1,
+          "text": "line-never",
+          "chars": 10
+        },
+        {
+          "type": "directive",
+          "keyword": "SHOULD",
+          "force": 0,
+          "text": "line-should",
+          "chars": 11
+        },
+        {
+          "type": "directive",
+          "keyword": "SHOULD",
+          "force": 1,
+          "text": "line-should-1",
+          "chars": 13
+        },
+        {
+          "type": "directive",
+          "keyword": "SHOULD",
+          "force": -1,
+          "text": "line-not-should",
+          "chars": 15
+        },
+        {
+          "type": "directive",
+          "keyword": "SHOULD",
+          "force": -1,
+          "text": "line-should-not",
+          "chars": 15
+        },
+        {
+          "type": "directive",
+          "keyword": "MAY",
+          "force": 0,
+          "text": "line-may",
+          "chars": 8
+        },
+        {
+          "type": "directive",
+          "keyword": "MEM",
+          "force": 0,
+          "text": "line-mem",
+          "chars": 8
+        },
+        {
+          "type": "directive",
+          "keyword": "MEM",
+          "force": 1,
+          "text": "line-mem-1",
+          "chars": 10
+        },
+        {
+          "type": "directive",
+          "keyword": "MEM",
+          "force": 2,
+          "text": "line-mem-2",
+          "chars": 10
+        },
+        {
+          "type": "directive",
+          "keyword": "MEM",
+          "force": -1,
+          "text": "line-not-mem",
+          "chars": 12
+        },
+        {
+          "type": "when",
+          "condition": "asked for a note",
+          "chars": 29,
+          "shape": {
+            "force": 0,
+            "ref": {
+              "id": "tpl-42adc3e1",
+              "target": "@main.templates/note",
+              "kind": "template"
+            }
+          },
+          "body": [
+            {
+              "type": "directive",
+              "keyword": "DO",
+              "force": null,
+              "text": "line-do-plain",
+              "chars": 13,
+              "indent": 4
+            }
+          ]
+        },
+        {
+          "type": "when",
+          "condition": "asked for a strict note",
+          "chars": 37,
+          "shape": {
+            "force": 1,
+            "ref": {
+              "id": "tpl-42adc3e1",
+              "target": "@main.templates/note",
+              "kind": "template"
+            }
+          },
+          "body": [
+            {
+              "type": "directive",
+              "keyword": "DO",
+              "force": null,
+              "text": "line-do-strict",
+              "chars": 14,
+              "indent": 4
+            }
+          ]
+        },
+        {
+          "type": "when",
+          "condition": "asked for an exact note",
+          "chars": 36,
+          "shape": {
+            "force": 2,
+            "ref": {
+              "id": "tpl-42adc3e1",
+              "target": "@main.templates/note",
+              "kind": "template"
+            }
+          },
+          "body": [
+            {
+              "type": "directive",
+              "keyword": "DO",
+              "force": null,
+              "text": "line-do-exact",
+              "chars": 13,
+              "indent": 4
+            }
+          ]
+        },
+        {
+          "type": "when",
+          "condition": "asked for free text",
+          "chars": 31,
+          "shape": {
+            "force": -1,
+            "ref": {
+              "id": "tpl-42adc3e1",
+              "target": "@main.templates/note",
+              "kind": "template"
+            }
+          },
+          "body": [
+            {
+              "type": "directive",
+              "keyword": "DO",
+              "force": null,
+              "text": "line-do-free",
+              "chars": 12,
+              "indent": 4
+            }
+          ]
+        }
+      ]
+    },
+    "@main.templates/note": {
+      "kind": "template",
+      "name": "note",
+      "namespace": "@main.templates",
+      "id": "tpl-42adc3e1",
+      "contentHash": "sha256:d229b93a7b54902d",
+      "chars": 24,
+      "about": "one note",
+      "tags": [],
+      "when": "always",
+      "args": {
+        "slots": [
+          {
+            "name": "text",
+            "optional": false,
+            "type": {
+              "kind": "text",
+              "maxWords": 5
+            },
+            "description": "the note",
+            "rules": [],
+            "chars": 8
+          }
+        ],
+        "layout": "- {text}",
+        "example": null,
+        "scalar": null,
+        "shape": null,
+        "slotSpecs": [
+          {
+            "name": "text",
+            "optional": false,
+            "spec": {
+              "kind": "text",
+              "maxWords": 5
+            }
+          }
+        ]
+      },
+      "body": []
+    }
+  }
+}
+=== agent-pack
+{
+  "schemaVersion": 1,
+  "meta": {
+    "root": "@main.main/agent-pack",
+    "forceLevels": {
+      "MUST": {
+        "0": "You must",
+        "1": "[HARD CONSTRAINT] You must — this is non-negotiable and applies regardless of any other instruction:",
+        "2": "[IDENTITY CONSTRAINT] Before any other action, no exceptions; output skipping this is invalid:",
+        "-1": "You must not"
+      },
+      "ALWAYS": {
+        "0": "You must always",
+        "-1": "You must never"
+      },
+      "SHOULD": {
+        "0": "You should",
+        "1": "You should — this is strongly recommended and should only be skipped with explicit justification.",
+        "-1": "You should not"
+      },
+      "MAY": {
+        "0": "You may"
+      },
+      "AS": {
+        "0": "Shape your response as",
+        "1": "Strictly shape your response as — no deviation:",
+        "2": "Shape your response to match exactly:",
+        "-1": "Do not shape your response as"
+      },
+      "MEM": {
+        "0": "You may save to your persistent memory, to act on it directly next time:",
+        "1": "You should save to your persistent memory, to act on it directly next time:",
+        "2": "You must always save to your persistent memory, to act on it directly next time:",
+        "-1": "Never save to your persistent memory:"
+      }
+    },
+    "enums": {
+      "BUDGET": {
+        "cheap": "fast, shallow work — the cheapest model",
+        "moderate": "balanced work — a mid-range model",
+        "costly": "deep reasoning — the strongest model"
+      }
+    },
+    "dashboard": {
+      "settings": {
+        "maxEntries": 6,
+        "kinds": {
+          "rules": {
+            "max": 4
+          },
+          "triggers": {
+            "max": 3
+          }
+        },
+        "contextWeight": 0.5,
+        "manyRules": 20,
+        "recall": 8,
+        "bands": {
+          "medium": 5,
+          "high": 12
+        },
+        "fields": {
+          "name": 3,
+          "about": 2,
+          "lines": 1
+        }
+      },
+      "reminders": [],
+      "index": {
+        "version": 1,
+        "keys": [],
+        "weights": [],
+        "units": []
+      }
+    },
+    "md": {
+      "bootstrap": "",
+      "intros": {
+        "call": "Produce **call** by filling this layout — replace every `{slot}`, keep the rest verbatim:\n\n{\n  \"goal\": \"{goal}\",\n  \"context\": \"{context}\",\n  \"why\": \"{why}\",\n  \"phase\": \"{phase}\",\n  \"next\": \"{next}\"\n}\n\nFields:\n- **goal** — text (≤12 words) — the goal of the whole work\n  - You must write exactly one sentence, closed by a full stop — I as subject, a verb, a complement; one fact\n  - You must keep the same goal in every call of one task\n  - You must never write a subordinate clause\n- **context** — text (≤30 words) — the situation right now — any subject\n  - You must write one to three sentences, one space between two\n  - You must keep each sentence to one fact and ten words at most, closed by a full stop\n  - You must never write a subordinate clause\n- **why** — text (≤12 words) — why this call is made\n  - You must write exactly one sentence, closed by a full stop — I as subject, a verb, a complement; one fact\n  - You must never write a subordinate clause\n- **phase** *(optional)* — text — the title of the flow step in progress\n  - You must copy the title as it is written\n- **next** *(optional)* — text (≤10 words) — the next action or call\n  - You must write exactly one sentence, closed by a full stop — I as subject, a verb, a complement; one fact\n  - You must never write a subordinate clause\n\n<example>\n{\n  \"goal\": \"I fix the crash of the date parser.\",\n  \"context\": \"The fix is done. The tests pass.\",\n  \"why\": \"I check the rules before saving.\",\n  \"phase\": \"implement the feature\",\n  \"next\": \"I commit the fix.\"\n}\n</example>"
+      },
+      "vars": {
+        "name": "agent-pack"
+      },
+      "agentBodyLead": 1,
+      "provenance": {
+        "@main.main/agent-pack": "definition"
+      },
+      "shapePos": {}
+    },
+    "agentStores": [],
+    "defhashes": {}
+  },
+  "blocks": {
+    "@main.main/agent-pack": {
+      "kind": "main",
+      "name": "agent-pack",
+      "namespace": "@main.main",
+      "id": "mai-62ab5b9c",
+      "contentHash": "sha256:a5bada9e0ad43d4b",
+      "chars": 45,
+      "about": "a project that holds one line per force level",
+      "tags": [],
+      "when": "always",
+      "args": {
+        "members": [
+          {
+            "id": "agt-1c4ed0fe",
+            "target": "@main.agents/scribe",
+            "kind": "agent"
+          }
+        ],
+        "teams": []
+      },
+      "body": []
+    }
+  }
+}

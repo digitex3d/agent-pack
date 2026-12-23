@@ -8,10 +8,11 @@
  * the one written at a file position, and each source file is read once per
  * compilation, through the source registry.
  */
-import { strict as assert } from 'assert';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'fs';
-import { join, basename } from 'path';
-import { tmpdir } from 'os';
+import { strict as assert } from 'node:assert';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { join, basename } from 'node:path';
+import { tmpdir } from 'node:os';
+import { teamSource } from './helpers/team.mjs';
 
 const { SourceRegistry, align } = await import('../dist/src/sources.js');
 const { bundleAgentObject } = await import('../dist/src/compiler/index.js');
@@ -48,6 +49,23 @@ const { walk, someNode } = await import('../dist/src/apdoc/nodes.js');
 
   const legacy = new SourceRegistry(() => 'ABOUT  old style\nDO  one\n');
   assert.equal(legacy.span('/virtual/old.ap', 'procedure', 'old').line, 1, 'a file without EXPORT blocks spans from line 1');
+
+  // a dimension declared in an agent's body: two agents of one file, one name — each its own, by its owner
+  const twoAgents = new SourceRegistry(() => [
+    'EXPORT AGENT a AS r:',         // 1
+    '    ABOUT  a',                 // 2
+    '    DIMENSION d:',             // 3
+    '        ABOUT  of a',          // 4
+    '',                             // 5
+    'EXPORT AGENT b AS r:',         // 6
+    '    ABOUT  b',                 // 7
+    '    DIMENSION d:',             // 8
+    '        ABOUT  of b',          // 9
+  ].join('\n'));
+  assert.equal(twoAgents.span('/virtual/ab.ap', 'dimension', 'd', 'b').line, 8, "b's own dimension, not the first of the file");
+  assert.deepEqual(twoAgents.span('/virtual/ab.ap', 'dimension', 'd', 'b').lines.map(l => l.line), [8, 9]);
+  assert.equal(twoAgents.span('/virtual/ab.ap', 'dimension', 'd', 'a').line, 3);
+  assert.equal(twoAgents.span('/virtual/ab.ap', 'dimension', 'd').line, 3, 'no owner given: the first');
 }
 
 // --- a compiled fixture: agent + inline role, library procedures, team flows ---
@@ -64,7 +82,7 @@ const checksFile = write(join(lib, 'procedures', 'checks.ap'), [
   '',                                  // 2
   'EXPORT PROCEDURE verify:',          // 3
   '    ABOUT  verify the change',      // 4
-  '    TAGS   #quality',               // 5
+  '    APPLIES   #quality',               // 5
   '    DO  run the tests',             // 6
   '    IF the tests fail:',            // 7
   '        UNTIL they pass:',          // 8
@@ -82,10 +100,10 @@ const outFile = write(join(lib, 'templates', 'out.ap'), [
   '    SLOTS:',
   '        count: NUMBER >=0  "how many"',
   '    BODY:',
-  '        {count}',
+  '        {count}', '    :BODY',
   '',
 ]);
-const flowsFile = write(join(team, 'flows.ap'), [
+const flowsFile = write(join(team, 'crew.ap'), teamSource('crew', ['builder'], [
   'ABOUT  a crew',                     // 1
   '',                                  // 2
   'WHEN asked to ship:',               // 3
@@ -93,14 +111,14 @@ const flowsFile = write(join(team, 'flows.ap'), [
   '',                                  // 5
   'FLOW ship:',                        // 6
   '    STEP build it:',                // 7
-  '        BY builder',                // 8
+  '        DELEGATE prepare it BY builder', // 8
   '        DO  compile the code',      // 9
   '    STEP check it:',                // 10
-  '        BY builder',                // 11
+  '        DELEGATE review it BY builder',  // 11
   '        DO  run the checks',        // 12
   '        DO  sign off',              // 13
   '',
-]);
+]));
 const agentFile = write(join(team, 'builder.ap'), [
   'IMPORT tally-out FROM @main.templates',        // 1
   'IMPORT verify, tidy FROM @main.procedures',    // 2
@@ -142,6 +160,11 @@ try {
     agentName: 'builder', agentFile, agentDir: team, libraryRoot: lib, libraryRoots: [lib],
     libraries: { '@main': lib }, bundleConfig: { runtime: false }, sources,
   });
+  // The team's flows are the team's own document: the same compiler on its file, the same registry.
+  const { structure: teamDoc } = await bundleAgentObject({
+    agentName: 'crew', agentFile: flowsFile, agentDir: team, libraryRoot: lib, libraryRoots: [lib],
+    libraries: { '@main': lib }, bundleConfig: { runtime: false }, sources,
+  });
 
   // --- each file read once, through the registry ---
   for (const file of [agentFile, flowsFile, checksFile, outFile]) {
@@ -157,8 +180,10 @@ try {
   assert.deepEqual(byName('verify').source, { file: checksFile, line: 3, col: 1 });
   assert.deepEqual(byName('tidy').source, { file: checksFile, line: 12, col: 1 });
   assert.deepEqual(byName('tally-out').source, { file: outFile, line: 1, col: 1 });
-  assert.deepEqual(byName('ship').source, { file: flowsFile, line: 6, col: 1 });
-  assert.deepEqual(byName('crew').source, { file: flowsFile, line: 1, col: 1 }, 'the team is its flows.ap');
+  assert.equal(byName('ship'), undefined, 'a member holds no flow of its team');
+  const inTeam = name => teamDoc.all().find(b => b.name === name);
+  assert.deepEqual(inTeam('ship').source, { file: flowsFile, line: 8, col: 5 });
+  assert.deepEqual(inTeam('crew').source, { file: flowsFile, line: 1, col: 1 }, 'the team is its EXPORT TEAM block');
 
   // --- lines('DO'): every DO, at every depth, with its exact position ---
   const at = l => `${basename(l.file)}:${l.line}:${l.col}-${l.endCol} ${l.text}`;
@@ -172,10 +197,12 @@ try {
     'checks.ap:9:13-29 fix the code',
     'checks.ap:10:5-26 report the result',
     'checks.ap:14:5-33 remove the scratch files',
-    'flows.ap:9:9-29 compile the code',
-    'flows.ap:12:9-27 run the checks',
-    'flows.ap:13:9-21 sign off',
   ].sort());
+  assert.deepEqual(teamDoc.lines('DO').map(at).sort(), [
+    'crew.ap:11:13-33 compile the code',
+    'crew.ap:14:13-31 run the checks',
+    'crew.ap:15:13-25 sign off',
+  ].sort(), "the team's flow lines are in the team's document");
   assert.ok(doc.lines('DO').every(l => l.primitive === 'DO' && l.force === null));
 
   // --- containers: the ancestors, outermost first ---
@@ -183,7 +210,8 @@ try {
   assert.equal(fix.block.name, 'verify');
   assert.deepEqual(fix.containers.map(c => c.type), ['if', 'until']);
   assert.equal(fix.containers[0].condition, 'the tests fail');
-  const compile = doc.lineAt(flowsFile, 9);
+  assert.equal(doc.lineAt(flowsFile, 11), null, "a member holds no line of its team's flows");
+  const compile = teamDoc.lineAt(flowsFile, 11);
   assert.deepEqual(compile.containers.map(c => c.type), ['step']);
   assert.equal(compile.containers[0].title, 'build it');
   const reproduce = doc.lineAt(agentFile, 10);
@@ -192,8 +220,8 @@ try {
   assert.deepEqual(reproduce.containers.map(c => c.type), ['when', 'if']);
 
   // --- the other primitives answer with their own head ---
-  const step = doc.lineAt(flowsFile, 10);
-  assert.deepEqual([step.primitive, step.text, step.col], ['STEP', 'check it', 5]);
+  const step = teamDoc.lineAt(flowsFile, 12);
+  assert.deepEqual([step.primitive, step.text, step.col], ['STEP', 'check it', 9]);
   const cond = doc.lineAt(checksFile, 8);
   assert.deepEqual([cond.primitive, cond.text], ['UNTIL', 'they pass']);
   const run = doc.lineAt(agentFile, 11);
@@ -218,7 +246,7 @@ try {
     assert.equal(twin.contentHash, block.contentHash, `${block.address}: contentHash is position-free`);
     assert.equal(twin.chars, block.chars, `${block.address}: chars is position-free`);
   }
-  assert.equal(revived.lines('DO').length, 12, 'a revived document still lists its lines…');
+  assert.equal(revived.lines('DO').length, 9, 'a revived document still lists its lines…');
   assert.ok(revived.lines('DO').every(l => l.file === null && l.line === null && l.col === null && l.endCol === null), '…without positions');
   assert.equal(revived.all().every(b => b.source === null), true);
 

@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Giuseppe Federico
 import type { Keyword } from './lexer.js';
 import type { BundleContext } from './dispatch/types.js';
-import type { BreadcrumbSegment } from './ingest.js';
 import { renderTemplate } from './shapeCompiler.js';
 
 /**
@@ -19,16 +18,16 @@ export interface Definition {
   about: string | null;
   body: string;
   path: string;
-  /** TAGS declared by the source module (empty when none). */
+  /** The tags of the source module's APPLIES line (empty when none). */
   tags: string[];
+  /** The perimeter tokens of its APPLIES line — `universal`, `team:<team>`, `agent:<agent>`; empty when none. */
+  scopes: string[];
   /** The executor mark of a `PROCEDURE*` / `PROCEDURE**` head (src/executor.ts); absent = the agent. */
   executor?: number;
-  /** Breadcrumb slug chain (e.g., ["coding", "code-quality"]). Empty when the file is at the library root. */
-  breadcrumb: string[];
-  /** Per-segment scope metadata (slug + optional ABOUT from each index.ap). Same length and order as `breadcrumb`. */
-  breadcrumbSegments: BreadcrumbSegment[];
   /** Block id stamped during bundle render — the target of every reference to it. */
   refId?: string;
+  /** The namespace, when no file gives it — a skill of the harness (`@harness.skills`). */
+  namespace?: string;
   /**
    * Role identity — the display name this role embodies (the de-slugified block
    * name). Set only on `kind: 'role'` entries; an agent that binds the role via
@@ -70,8 +69,8 @@ export interface DefinitionStrategy {
   legendEnum?: string;
 }
 
-function capitalize(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
@@ -91,9 +90,9 @@ export function defaults(kind: string): DefinitionStrategy {
     kind,
     headerKeyword: kind.toUpperCase() as Keyword,
     runnable: false,
-    sectionTitle: capitalize(kind) + 's',
+    sectionTitle: `${capitalize(kind)}s`,
     formatHeading: name => `\`${name}\``,
-    getEntries: ctx => (ctx as any)[kind + 's'] as Definition[],
+    getEntries: ctx => (ctx as any)[`${kind}s`] as Definition[],
     afterEmit: propagateRefId,
   };
 }
@@ -118,17 +117,18 @@ export const STRATEGIES: DefinitionStrategy[] = [
   // Policy, like role, is inline-able as `POLICY <name>:` in an agent file;
   // `stripHeaderKeyword` is a no-op on the import path.
   { ...defaults('policy'),    headerKeyword: 'POLICY', sectionTitle: 'Policies', getEntries: ctx => (ctx as any).policies as Definition[] },
+  // A skill the file imports: its entry is how to load it (dispatch/imports.ts),
+  // never a block written inline. Like a policy, it opens with its scope line.
+  { ...defaults('skill'),     headerKeyword: null },
   // Role is file-implicit when imported from a role file (the file's H1
   // names it), but also inline-able as a `ROLE <role>:` block inside an
   // agent.ap. `headerKeyword: 'ROLE'` lets `extractInlineDefinitions` collect
   // those inline blocks; `stripHeaderKeyword` is a no-op on the import path,
   // whose body is already resolved to indent 0.
   { ...defaults('role'),      headerKeyword: 'ROLE', sectionTitle: 'Roles' },
-  { ...defaults('template'),  renderBody: (e, ctx) => renderTemplate(e.body, e.name, ctx.templates), afterEmit: propagateRefId },
+  { ...defaults('template'),  renderBody: (entry, ctx) => renderTemplate(entry.body, entry.name, ctx.templates), afterEmit: propagateRefId },
   { ...defaults('procedure'), runnable: true, afterEmit: propagateRefId },
-  // The flow chapter explains the CONTEXT step-signature modes via the enum's
-  // legend — harness-native when the active adapter declares renderings.
-  { ...defaults('flow'),      runnable: true, afterEmit: propagateRefId, legendEnum: 'CONTEXT' },
+  { ...defaults('flow'),      runnable: true, afterEmit: propagateRefId },
   // A store is a named working table, not a callable routine: NOT runnable. It
   // is referenced by name from a runnable's `IN`/`AS`, which resolves the (id)
   // back-reference from the emitted section number the same way RUN does.
@@ -136,34 +136,41 @@ export const STRATEGIES: DefinitionStrategy[] = [
   //
   // Rendering lives in StoreBlock (apdoc), because the md is a projection of
   // the document and a second renderer here would be a second source of truth.
-  // But only `bundleAgentToString` goes through the document. The three legacy
-  // callers of `emitCollectedSections` — buildPlaybookBundle,
-  // bundleStandaloneToString and orchestrationSection — still render from THIS
+  // But only `bundleAgentToString` goes through the document. The two legacy
+  // callers of `emitCollectedSections` — bundleStandaloneToString and
+  // orchestrationSection — still render from THIS
   // registry, and with no `renderBody` here they fall through to the generic
   // verbatim body.
   //
-  // So a playbook that imports a store prints its RAW SOURCE — `TYPE tabeli`,
+  // So a standalone file that imports a store prints its RAW SOURCE — `DRIVER <driver>`,
   // `LASTS project`, the SLOTS region as written — instead of the field list
   // and the commands. Not an error, and silent.
   //
-  // It does not bite today: no playbook declares or imports a store. It closes
-  // when playbook/orchestration migrate onto the document (see the header of
+  // It does not bite today: no standalone file declares or imports a store. It closes
+  // when standalone/orchestration migrate onto the document (see the header of
   // src/apdoc/builder.ts) — not by adding a renderer here, which would put the
   // same prose in two places again.
   { ...defaults('store'),     afterEmit: propagateRefId },
+  // A dimension is an answer about the code the apx keeps — reached by its name
+  // through the apx, never RUN. Its rendering lives in DimensionBlock (apdoc), and
+  // the store's GAP above does not reach it: a compilation that is no agent's
+  // (standalone, orchestration) fails on a dimension (strayDimensionErrors).
+  { ...defaults('dimension'), afterEmit: propagateRefId },
+  // A domain is a region of the code — named by `@WITHIN`, never RUN.
+  { ...defaults('domain'),    afterEmit: propagateRefId },
 ];
 
 /** Lookup strategy by kind. */
 export function strategyFor(kind: string): DefinitionStrategy | null {
-  return STRATEGIES.find(s => s.kind === kind) ?? null;
+  return STRATEGIES.find(strategy => strategy.kind === kind) ?? null;
 }
 
 /** All definitions across all `runnable: true` kinds. */
 export function allRunnables(ctx: BundleContext): Definition[] {
-  return STRATEGIES.filter(s => s.runnable).flatMap(s => s.getEntries(ctx));
+  return STRATEGIES.filter(strategy => strategy.runnable).flatMap(strategy => strategy.getEntries(ctx));
 }
 
 /** Resolve a `RUN <name>` reference. Returns null if no imported definition matches. */
 export function resolveRunTarget(name: string, ctx: BundleContext): Definition | null {
-  return allRunnables(ctx).find(d => d.name === name) ?? null;
+  return allRunnables(ctx).find(definition => definition.name === name) ?? null;
 }

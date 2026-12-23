@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { renderKeywordBlock, escapeRegex } from './services/text.js';
+import { renderKeywordBlock, } from './services/text.js';
 import { FORMULAS, fill, refSuffix } from './formulas.js';
-import { lex, Keyword } from './lexer.js';
+import { lex, type Keyword } from './lexer.js';
 import type { BundleContext } from './dispatch/types.js';
 import { resolveRunTarget } from './definition.js';
 import { applyVars } from './vars.js';
+import { splitList } from './lists.js';
 
 /**
  * Per-primitive translation strategy.
  *
- * Each primitive (ABOUT, OWNS, …) is stripped from `.ap` source and
+ * Each primitive (ABOUT, MANDATE, …) is stripped from `.ap` source and
  * translated into either:
  *   - a body injection rendered in the neutral compile (no adapter), or
  *   - one or more frontmatter fields rendered by a specific adapter.
@@ -19,7 +20,7 @@ import { applyVars } from './vars.js';
  * not know each primitive's semantics.
  *
  * The `V` parameter is the shape of an already-parsed value. Simple primitives
- * carry a raw string (V = string); structured ones (future WHEN/SCOPE)
+ * carry a raw string (V = string); structured ones (future WHEN)
  * provide a `parse` to lift a raw line into a richer record.
  */
 /** A frontmatter field. `value` is `string` for scalars, `string[]` for YAML literal-block lists. */
@@ -56,33 +57,17 @@ export const AboutPrimitive: PrimitiveStrategy = {
 };
 
 /**
- * `APPLIES <gate> [gloss]` — library-catalog metadata declaring the
- * applicability scope of a rule file (e.g. `universal`, `requires:typescript`,
- * `role:backend`, `domain-scoped`).
+ * `APPLIES #tag1, #tag2, … [, universal | team:<team> | agent:<agent>]` — the
+ * block's tags, searchable in the catalog and selectable by a WITH
+ * (`#policy:<tag>`, `#skill:<tag>`), and the perimeter on which a policy or
+ * a skill holds with no WITH naming it. Read by `parseApplies`
+ * (src/services/tags.ts), the line's one reader.
  *
- * Gate token forms: `universal` | `requires:<cap>` | `role:<role>` |
- * `domain-scoped`.  An optional free-text gloss may follow the gate token.
- *
- * This is catalog metadata only — it must NOT appear in the rendered agent
- * body. `renderNeutral` returns '' and no adapter frontmatter is emitted.
- * Consumption belongs to the index generator (a later task).
+ * Metadata — never a line of the rendered agent body: `renderNeutral`
+ * returns '' and no adapter frontmatter is emitted.
  */
 export const AppliesPrimitive: PrimitiveStrategy = {
   keyword: 'APPLIES',
-  renderNeutral: () => '',
-  contributesFrontmatter: () => null,
-};
-
-/**
- * `TAGS #tag1 #tag2 …` — library-catalog metadata attaching searchable
- * tags to a rule file. Payload is space-separated `#tag` tokens.
- *
- * Catalog metadata only — must NOT appear in the rendered agent body.
- * `renderNeutral` returns '' and no adapter frontmatter is emitted.
- * Consumption belongs to the index generator (a later task).
- */
-export const TagsPrimitive: PrimitiveStrategy = {
-  keyword: 'TAGS',
   renderNeutral: () => '',
   contributesFrontmatter: () => null,
 };
@@ -105,9 +90,9 @@ export const RolePrimitive: PrimitiveStrategy = {
 };
 
 /**
- * `EXPERTISE <space-separated identifiers>` — capability domains the agent
- * masters (e.g. "nodejs python go"). Optional in agent.ap (0 or 1). The
- * rest is stored as a single string; callers split on whitespace to render.
+ * `EXPERTISE <comma-separated identifiers>` — capability domains the agent
+ * masters (e.g. "nodejs, python, go"). Optional in agent.ap (0 or 1). The
+ * rest is stored as a single string; callers split it with `splitList`.
  */
 export const ExpertisePrimitive: PrimitiveStrategy = {
   keyword: 'EXPERTISE',
@@ -137,7 +122,7 @@ export const MandatePrimitive: PrimitiveStrategy = {
  */
 export const LensOutPrimitive: PrimitiveStrategy = {
   keyword: 'LENS-OUT',
-  renderNeutral: values => values.length === 0 ? '' : values.map(v => `AS! ${v.trim()}`).join('\n') + '\n\n',
+  renderNeutral: values => values.length === 0 ? '' : `${values.map(value => `AS! ${value.trim()}`).join('\n')}\n\n`,
   contributesFrontmatter: () => null,
 };
 
@@ -147,13 +132,13 @@ export const LensOutPrimitive: PrimitiveStrategy = {
  * carries the template definition (it must be declared inline or imported)
  * plus an explicit contract line after Identity. The orchestration section
  * also reads it for the team members list (`talk to it as …`); a team-level
- * `LENS-IN <agent> <template>` in flows.ap overrides it, and a flow step's
+ * `LENS-IN <agent> <template>` in the TEAM block overrides it, and a flow step's
  * own shape contract overrides both.
  */
 export const LensInPrimitive: PrimitiveStrategy = {
   keyword: 'LENS-IN',
   renderNeutral: values => values.length === 0 ? '' :
-    values.map(v => `You must read every request through the template @shape(${v.trim()}) — it is the shape your input arrives in.`).join('\n') + '\n\n',
+    `${values.map(value => `You must read every request through the template @shape(${value.trim()}) — it is the shape your input arrives in.`).join('\n')}\n\n`,
   contributesFrontmatter: () => null,
 };
 
@@ -180,21 +165,23 @@ export function renderIdentityBlock(
   metadata: Map<string, string[]>,
   roleBehaviours = '',
 ): string {
-  const role = metadata.get('ROLE')?.[0]?.trim() ?? '';
-  const about = metadata.get('ROLE-ABOUT')?.[0]?.trim() ?? '';
+  // One line per bound role; ROLE, ROLE-ABOUT and EXPERTISE align by position.
+  const roles = (metadata.get('ROLE') ?? []).map(role => role.trim());
+  const abouts = metadata.get('ROLE-ABOUT') ?? [];
+  const expertises = metadata.get('EXPERTISE') ?? [];
   const mandateRaw = metadata.get('MANDATE')?.[0]?.trim() ?? '';
-  const expertiseRaw = metadata.get('EXPERTISE')?.[0]?.trim() ?? '';
 
-  if (!role && !mandateRaw) return '';
+  if (roles.length === 0 && !mandateRaw) return '';
 
-  const A = FORMULAS.blocks.agent;
-  const lines: string[] = [A.identity, ''];
+  const agentFormulas = FORMULAS.blocks.agent;
+  const lines: string[] = [agentFormulas.identity, ''];
 
-  if (role) {
-    const expertise = expertiseRaw.split(/\s+/).filter(Boolean).map(item => fill(A.expertise, { item })).join(', ');
-    const formula = expertise ? (about ? A.roleAboutExpertise : A.roleExpertise) : (about ? A.roleAbout : A.role);
+  roles.forEach((role, index) => {
+    const about = abouts[index]?.trim() ?? '';
+    const expertise = splitList(expertises[index]?.trim() ?? '').map(item => fill(agentFormulas.expertise, { item })).join(', ');
+    const formula = expertise ? (about ? agentFormulas.roleAboutExpertise : agentFormulas.roleExpertise) : (about ? agentFormulas.roleAbout : agentFormulas.role);
     lines.push(fill(formula, { role, about, expertise }));
-  }
+  });
 
   if (mandateRaw) {
     lines.push('');
@@ -211,16 +198,52 @@ export function renderIdentityBlock(
   return lines.join('\n');
 }
 
-export const OwnsPrimitive: PrimitiveStrategy = {
-  keyword: 'OWNS',
-  renderNeutral: globs => {
-    if (globs.length === 0) return '';
-    const O = FORMULAS.keywords.OWNS;
-    const list = globs.map(glob => fill(O.glob, { glob })).join(', ');
-    return [...O.fence.map(line => fill(line, { globs: list })), '', ''].join('\n');
-  },
-  contributesFrontmatter: () => null,
-};
+/** Globs as the md lists them — each quoted as code, comma-separated: a FOR line's, a domain's, an agent's perimeter. */
+export function renderGlobs(globs: readonly string[]): string {
+  return globs.map(glob => fill(FORMULAS.keywords.FOR.glob, { glob })).join(', ');
+}
+
+/** What judged formulas put in a perimeter's side: their text, and the files the agent decides (file → probability). */
+export interface JudgedSide {
+  formulas: string[];
+  uncertain: Record<string, number>;
+}
+
+/**
+ * An agent's perimeter as globs: what it writes, and what it reads — null,
+ * whatever it needs. A file a formula puts within is one more glob, matching
+ * that file alone; `judged`, when a formula is among its domains, names the
+ * formulas and the uncertain files — globs too: the agent decides them.
+ */
+export interface PerimeterGlobs {
+  writes: string[];
+  reads: string[] | null;
+  judged?: { writes: JudgedSide; reads: JudgedSide };
+  /** The plain globs, as the scope warning names them beside the formulas — absent with no formula. */
+  shown?: { writes: string[]; reads: string[] };
+}
+
+/** The files the agent decides, as a line lists them: `src/a.ts` (p=0.55), … */
+export function renderUncertain(uncertain: Record<string, number>): string {
+  return Object.entries(uncertain).map(([file, probability]) => `${fill(FORMULAS.keywords.FOR.glob, { glob: file })} (p=${probability.toFixed(2)})`).join(', ');
+}
+
+/** The scope warning at the top of an agent's definition — the WRITES and READS globs of the domains it works within. */
+export function renderPerimeter(perimeter: PerimeterGlobs): string {
+  const writesFormulas = FORMULAS.keywords.WRITES;
+  const readsFormulas = FORMULAS.keywords.READS;
+  const named = (globs: string[], side?: JudgedSide) => [
+    ...(globs.length ? [renderGlobs(globs)] : []),
+    ...(side?.formulas ?? []).map(formula => fill(writesFormulas.formula, { formula })),
+  ].join(', ');
+  const writeNames = named(perimeter.shown?.writes ?? perimeter.writes, perimeter.judged?.writes);
+  const writes = writeNames ? writesFormulas.fence.map(line => fill(line, { globs: writeNames })) : [writesFormulas.fence[0], writesFormulas.none];
+  const readNames = perimeter.reads ? named(perimeter.shown?.reads ?? perimeter.reads, perimeter.judged?.reads) : '';
+  const reads = perimeter.reads ? fill(readsFormulas.only, { globs: readNames }) : readsFormulas.all;
+  const uncertain = { ...perimeter.judged?.reads.uncertain, ...perimeter.judged?.writes.uncertain };
+  const decide = Object.keys(uncertain).length ? [fill(writesFormulas.uncertain, { files: renderUncertain(uncertain) })] : [];
+  return [...writes, reads, ...decide, '', ''].join('\n');
+}
 
 /**
  * Strip a leading `<KEYWORD> <name>` line (TEMPLATE / PROCEDURE) and dedent
@@ -235,19 +258,19 @@ export function stripHeaderKeyword(rawBody: string, keyword: Keyword, name: stri
   // role already resolved to indent 0 by the import path — must pass through
   // untouched, or the 2-space dedent would chop real content.
   const opensWithHeader = tokens.some(
-    t => t.kind === 'keyword' && t.keyword === keyword && t.rest === name,
+    token => token.kind === 'keyword' && token.keyword === keyword && token.rest === name,
   );
   if (!opensWithHeader) return rawBody.trim();
 
   const out: string[] = [];
   let stripped = false;
-  for (const t of tokens) {
-    if (!stripped && t.kind === 'keyword' && t.keyword === keyword && t.rest === name) {
+  for (const token of tokens) {
+    if (!stripped && token.kind === 'keyword' && token.keyword === keyword && token.rest === name) {
       stripped = true;
       continue;
     }
-    if (t.kind === 'blank') { out.push(''); continue; }
-    const raw = 'raw' in t ? t.raw : '';
+    if (token.kind === 'blank') { out.push(''); continue; }
+    const raw = 'raw' in token ? token.raw : '';
     out.push(raw.startsWith('  ') ? raw.slice(2) : raw);
   }
   return out.join('\n').trim();
@@ -280,7 +303,7 @@ export function applyBodySubstitutions(text: string, ctx: SubstitutionContext): 
   const shapes = ctx.templates;
   // AS first: a constant's value never becomes an AS line.
   const shaped = text.replace(/^([ \t]*)(!?AS!*)[ \t]+(\S+)[ \t]*$/gm, (_m, asIndent: string, asKeyword: string, asSlug: string) => {
-    const shape = shapes.find(s => s.name === asSlug);
+    const shape = shapes.find(candidate => candidate.name === asSlug);
     if (!shape) {
       throw new Error(`AS: unknown shape "${asSlug}" (no TEMPLATE with this name is imported)`);
     }
@@ -324,9 +347,9 @@ export function createBulletGroupPrimitive(opts: {
     renderNeutral: (values, _ctx?) => {
       if (values.length === 0) return '';
       if (opts.inline && values.length <= opts.inline.maxCount) {
-        return opts.inline.format(values) + '\n\n';
+        return `${opts.inline.format(values)}\n\n`;
       }
-      return renderKeywordBlock(opts.intro, values) + '\n\n';
+      return `${renderKeywordBlock(opts.intro, values)}\n\n`;
     },
     contributesFrontmatter: (adapter, values) => {
       if (values.length === 0 || !claimedBy.includes(adapter)) return null;
@@ -337,9 +360,8 @@ export function createBulletGroupPrimitive(opts: {
 }
 
 /**
- * `WHEN <trigger>` — playbook activation trigger. A playbook may declare
- * multiple WHEN clauses (any of them activates it). On claude-code skills the
- * adapter emits them into `when-to-use:` and the body injection is skipped.
+ * `WHEN <trigger>` — a trigger line; several WHEN lines group into one block.
+ * On claude-code a file-level WHEN goes to the frontmatter's `when-to-use:`.
  */
 export const WhenPrimitive = createBulletGroupPrimitive({
   keyword: 'WHEN',
@@ -357,10 +379,10 @@ export const WhenPrimitive = createBulletGroupPrimitive({
  */
 /** `Run \`x\`` for one name, `Run \`a\`, \`b\` (in order)` for several — the context-free form. */
 function bareRun(values: string[]): string {
-  const R = FORMULAS.keywords.RUN;
+  const runFormulas = FORMULAS.keywords.RUN;
   return values.length === 1
-    ? fill(R.bare, { name: values[0] })
-    : fill(R.sequence, { names: values.map(name => fill(R.name, { name })).join(', ') });
+    ? fill(runFormulas.bare, { name: values[0] })
+    : fill(runFormulas.sequence, { names: values.map(name => fill(runFormulas.name, { name })).join(', ') });
 }
 
 export const RunPrimitive: BulletGroupPrimitive = {
@@ -370,24 +392,24 @@ export const RunPrimitive: BulletGroupPrimitive = {
   renderNeutral: (values, ctx?) => {
     if (values.length === 0) return '';
     // No context: fallback rendering (lint pass, pre-bundle processing).
-    if (!ctx) return bareRun(values) + '\n\n';
-    const R = FORMULAS.keywords.RUN;
+    if (!ctx) return `${bareRun(values)}\n\n`;
+    const runFormulas = FORMULAS.keywords.RUN;
     const rendered = values.map(name => {
       const target = resolveRunTarget(name, ctx);
-      if (!target) return fill(R.unresolved, { target: name });
+      if (!target) return fill(runFormulas.unresolved, { target: name });
       if (target.kind === 'flow' && target.refId && ctx.flowCommand) {
-        return fill(R.flow, { name, ref: refSuffix(target.refId), command: ctx.flowCommand(target.refId) });
+        return fill(runFormulas.flow, { name, ref: refSuffix(target.refId), command: ctx.flowCommand(target.refId) });
       }
-      return fill(R.line, { kind: target.kind, name, ref: refSuffix(target.refId) });
+      return fill(runFormulas.line, { kind: target.kind, name, ref: refSuffix(target.refId) });
     });
-    if (rendered.length === 1) return rendered[0] + '\n\n';
-    return rendered.join('\n') + '\n\n';
+    if (rendered.length === 1) return `${rendered[0]}\n\n`;
+    return `${rendered.join('\n')}\n\n`;
   },
   contributesFrontmatter: () => null,
 };
 
 /**
- * `DO <action>` — imperative action inside a playbook. Multiple consecutive
+ * `DO <action>` — an imperative action. Multiple consecutive
  * `DO` lines collapse into a `Do:` block with the actions as bullets.
  * Replaces the legacy `STEP` keyword.
  */
@@ -396,10 +418,34 @@ export const DoPrimitive = createBulletGroupPrimitive({
   intro: FORMULAS.keywords.DO.intro,
 });
 
-/** `ASK <action>` — an action handed to a delegate (src/executor.ts); grouped like DO. */
-export const AskPrimitive = createBulletGroupPrimitive({
+/** `DELEGATE <task>` — work handed to someone else (src/delegation.ts); grouped like DO. */
+export const DelegatePrimitive = createBulletGroupPrimitive({
+  keyword: 'DELEGATE',
+  intro: FORMULAS.keywords.DELEGATE.intro,
+});
+
+/** `ASK <question>` — an agent's question to a delegate (src/delegation.ts); grouped like DO. */
+const AskPrimitive = createBulletGroupPrimitive({
   keyword: 'ASK',
   intro: FORMULAS.keywords.ASK.intro,
+});
+
+/** `FORK <task>` — work handed to a fork, on the conversation itself (src/delegation.ts); grouped like DO. */
+export const ForkPrimitive = createBulletGroupPrimitive({
+  keyword: 'FORK',
+  intro: FORMULAS.keywords.FORK.intro,
+});
+
+/** `WAIT <var>, …` / `WAIT ALL` — what a `~` started, taken back (src/delegation.ts). */
+export const WaitPrimitive = createBulletGroupPrimitive({
+  keyword: 'WAIT',
+  intro: FORMULAS.keywords.WAIT.intro,
+});
+
+/** `MARK <criterion> INTO <var> AS <spec>` — zones of the code bound to contracts that wait (src/delegation.ts). */
+export const MarkPrimitive = createBulletGroupPrimitive({
+  keyword: 'MARK',
+  intro: FORMULAS.keywords.MARK.intro,
 });
 
 /** `COMPUTE <action>` — an action left to a program (src/executor.ts); grouped like DO. */
@@ -439,6 +485,10 @@ export const FORCE_LEVEL_PRIMITIVES: BulletGroupPrimitive[] = [
   RunPrimitive,
   DoPrimitive,
   AskPrimitive,
+  DelegatePrimitive,
+  ForkPrimitive,
+  WaitPrimitive,
+  MarkPrimitive,
   ComputePrimitive,
   ByPrimitive,
 ];
@@ -457,13 +507,12 @@ export const FORCE_LEVEL_PRIMITIVES: BulletGroupPrimitive[] = [
  */
 export const AGENT_METADATA_KEYWORDS: Keyword[] = [
   AboutPrimitive.keyword as Keyword,      // ABOUT
-  OwnsPrimitive.keyword as Keyword,       // OWNS  (rendered via injectNeutralIfUnclaimed, not partitionMetadata body)
   AppliesPrimitive.keyword as Keyword,    // APPLIES
-  TagsPrimitive.keyword as Keyword,       // TAGS
   // ROLE is NOT stripped here: it is the inline `ROLE <name>:` block opener,
   // extracted by inlineBlocks. Stripping it would orphan the block body.
   ExpertisePrimitive.keyword as Keyword,  // EXPERTISE  (lint-forbidden in agent.ap — lives in the bound role)
   MandatePrimitive.keyword as Keyword,    // MANDATE    (combined into # Identity block)
+  'BUDGET' as Keyword,                    // BUDGET     (the cost tier: the adapter maps it to a model)
   'AS' as Keyword,                        // AS <role> (the binding; resolves the role's display/EXPERTISE into Identity)
   LensOutPrimitive.keyword as Keyword,    // LENS-OUT   (rendered as the AS! binding after Identity)
   LensInPrimitive.keyword as Keyword,     // LENS-IN    (caller-side: consumed by the orchestration members list)
@@ -479,7 +528,7 @@ export const AGENT_METADATA_KEYWORDS: Keyword[] = [
  * no negation, value lookup → string.
  *
  * Example:
- *   `CONTEXT full` → `values['full']()` → `'passes the full upstream context, as-is'`
+ *   `BUDGET cheap` → `values['cheap']()` → `'fast, shallow work — the cheapest model'`
  *
  * Unknown arg: lint warning, line left literal.
  */
@@ -491,28 +540,25 @@ export interface EnumPrimitive {
 }
 
 export const ENUM_PRIMITIVES: EnumPrimitive[] = [
+  // `BUDGET <tier>` in an AGENT: how much it may spend — the adapter maps the
+  // tier to a model of its harness; the source never names a model.
   {
-    keyword: 'CONTEXT',
+    keyword: 'BUDGET',
     values: {
-      isolated:  () => 'passes nothing — the step receives only its own intent',
-      summary:   () => 'passes a synthesized digest with provenance preserved',
-      full:      () => 'passes the full upstream context, as-is',
-      // `inherited` trades the executor's identity for native context: the step
-      // runs as a clone of the caller, not as the agent the `By` line names.
-      inherited: () => "runs as a fork of the caller — natively inherits the caller's full conversation context",
+      cheap:    () => 'fast, shallow work — the cheapest model',
+      moderate: () => 'balanced work — a mid-range model',
+      costly:   () => 'deep reasoning — the strongest model',
     },
-    legendIntro: "Context modes — when a step's signature names one, pass upstream context exactly so:",
   },
 ];
 
 export function enumPrimitiveFor(keyword: string): EnumPrimitive | null {
-  return ENUM_PRIMITIVES.find(p => p.keyword === keyword) ?? null;
+  return ENUM_PRIMITIVES.find(primitive => primitive.keyword === keyword) ?? null;
 }
 
 /** Registry: every primitive whose metadata can flow into adapter frontmatter. */
 export const FRONTMATTER_PRIMITIVES: PrimitiveStrategy<unknown>[] = [
   AboutPrimitive     as unknown as PrimitiveStrategy<unknown>,
-  OwnsPrimitive      as unknown as PrimitiveStrategy<unknown>,
   WhenPrimitive      as unknown as PrimitiveStrategy<unknown>,
   RolePrimitive      as unknown as PrimitiveStrategy<unknown>,
   ExpertisePrimitive as unknown as PrimitiveStrategy<unknown>,
@@ -530,17 +576,17 @@ export function collectFrontmatter(
   adapterName: string,
 ): FrontmatterField[] {
   const out: FrontmatterField[] = [];
-  for (const p of FRONTMATTER_PRIMITIVES) {
-    const values = metadata.get(p.keyword);
+  for (const primitive of FRONTMATTER_PRIMITIVES) {
+    const values = metadata.get(primitive.keyword);
     if (!values || values.length === 0) continue;
-    const fields = p.contributesFrontmatter(adapterName, values as never);
+    const fields = primitive.contributesFrontmatter(adapterName, values as never);
     if (fields) out.push(...fields);
   }
   return out;
 }
 
 /**
- * Prepend a primitive's neutral body rendering (e.g. OWNS scope warning, WHEN
+ * Prepend a primitive's neutral body rendering (e.g. the WHEN
  * trigger block) when the active adapter does NOT consume the same primitive
  * via frontmatter. Otherwise pass `body` through unchanged.
  */
@@ -558,12 +604,12 @@ export function injectNeutralIfUnclaimed<V>(
 /** Render frontmatter fields as a YAML block (with `---` delimiters). */
 export function serializeFrontmatter(fields: FrontmatterField[]): string {
   const lines: string[] = ['---'];
-  for (const f of fields) {
-    if (Array.isArray(f.value)) {
-      lines.push(`${f.key}: |`);
-      for (const v of f.value) lines.push(`  - ${v}`);
+  for (const field of fields) {
+    if (Array.isArray(field.value)) {
+      lines.push(`${field.key}: |`);
+      for (const item of field.value) lines.push(`  - ${item}`);
     } else {
-      lines.push(`${f.key}: ${f.value}`);
+      lines.push(`${field.key}: ${field.value}`);
     }
   }
   lines.push('---', '');

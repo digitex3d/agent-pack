@@ -3,7 +3,6 @@
 ## Requirements
 
 - Node 20 or newer.
-- `make` and a C compiler (gcc or clang): the build compiles tabeli, the engine behind `STORE`s and variables, which works on Linux (see [The apx](./apx.md#stores)).
 
 ## Install
 
@@ -26,7 +25,7 @@ Set up agent-pack in this project:
 2. Run `agent-pack init` — it writes agent-pack.config.mjs and the .agent-pack/ directory.
 3. Ask me which harness I use and set `adapters` in agent-pack.config.mjs to its name:
    'claude-code-apx' (Claude Code, each agent reads its definition on demand from its .apx),
-   'claude-code' (Claude Code, the whole definition in the agent file), 'cursor' or 'junie'.
+   'claude-code' (Claude Code, the whole definition in the agent file), 'codex' or 'cursor'.
 4. Ask me whether I want the two example agents — agent-pack-developer (writes and edits .ap
    files for me) and web-researcher. For each yes, copy it into agents/standalone/:
    mkdir -p agents/standalone
@@ -46,7 +45,7 @@ agent-pack init
 ```javascript
 // agent-pack.config.mjs
 export default {
-  // built-in adapters, by name: claude-code, claude-code-apx, cursor, junie
+  // built-in adapters, by name: claude-code, claude-code-apx, codex, cursor, opencode
   adapters: ['claude-code'],
 };
 ```
@@ -70,7 +69,7 @@ ROLE code-reviewer:
 TEMPLATE review-report:
     ABOUT  the reviewer's answer
     SLOTS:
-        verdict:  ENUM[approve changes]   "approve, or ask for changes"
+        verdict:  ENUM[approve, changes] "approve, or ask for changes"
         findings: TEXT                    "one line per finding: file:line — what and why"
     BODY:
         verdict: {verdict}
@@ -88,7 +87,7 @@ TEMPLATE review-report:
 agent-pack bundle all
 ```
 
-For every agent, every configured adapter writes its file, and the agent's `.apx` is written to `.agent-pack/apx/`. The project gets `AGENTS.md` (orchestration and, when `PROJECT.ap` exists, the project context) and, for Claude Code, a `CLAUDE.md` pointing at it.
+For every agent, every configured adapter writes its file, and the agent's `.apx` is written to `.agent-pack/apx/`. The project gets `AGENTS.md` (the orchestration; or, when the project has a main — a root `.ap` file holding a `MAIN:` block — only the command that prints the main, and its universal policies) and, for Claude Code, a `CLAUDE.md` pointing at it.
 
 `agent-pack bundle all --watch` rebuilds on every change to a `.ap` file.
 

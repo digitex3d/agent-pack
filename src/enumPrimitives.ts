@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { ENUM_PRIMITIVES, EnumPrimitive, enumPrimitiveFor } from './primitives.js';
+import { ENUM_PRIMITIVES, type EnumPrimitive, enumPrimitiveFor } from './primitives.js';
 import type { BundleContext } from './dispatch/types.js';
 
 /**
@@ -56,15 +56,15 @@ function renderEnumValue(prim: EnumPrimitive, arg: string, ctx?: BundleContext):
 /**
  * Chapter legend for an enum's modes: `legendIntro` followed by one bullet per
  * value, each rendered through the same adapter-override lookup as the line
- * rewrite. Consumed by chapters whose strategy declares `legendEnum` (the flow
- * chapter explains CONTEXT this way). Returns '' for an unknown keyword.
+ * rewrite. Consumed by chapters whose strategy declares `legendEnum`. Returns ''
+ * for an unknown keyword.
  */
 export function renderEnumLegend(keyword: string, ctx?: BundleContext): string {
   const prim = enumPrimitiveFor(keyword);
   if (!prim) return '';
   const intro = prim.legendIntro ?? `${prim.keyword} modes:`;
   const rows = Object.keys(prim.values).map(
-    v => `- \`${v}\` — ${renderEnumValue(prim, v, ctx)}`,
+    value => `- \`${value}\` — ${renderEnumValue(prim, value, ctx)}`,
   );
   return [intro, ...rows].join('\n');
 }

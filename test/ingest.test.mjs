@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import { strict as assert } from 'assert';
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
+import { strict as assert } from 'node:assert';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { ingestFile, kindFromDir, unitKindOf, deriveNamespace } from '../dist/src/ingest.js';
 
 // --- kindFromDir: the dir-fallback. The kind comes from the kind-folder, never
 //     a filename suffix. ---
 
 assert.equal(kindFromDir('/lib/policies/foo.ap'), 'policy');
-assert.equal(kindFromDir('/lib/playbooks/foo.ap'), 'playbook');
+assert.equal(kindFromDir('/lib/skills/foo.ap'), 'skill');
 assert.equal(kindFromDir('/lib/procedures/foo.ap'), 'procedure');
 assert.equal(kindFromDir('/lib/templates/foo.ap'), 'template');
 assert.equal(kindFromDir('/lib/roles/foo.ap'), 'role');
@@ -29,8 +29,8 @@ assert.equal(unitKindOf('/lib/policies/x.ap', 'POLICY english\nALWAYS write in E
   'top-level POLICY block names the kind');
 assert.equal(unitKindOf('/lib/whatever/x.ap', 'EXPORT TEMPLATE foo:\n  SLOTS:\n    a: TEXT "x"\n'), 'template',
   'EXPORT block KIND names the kind regardless of dir');
-assert.equal(unitKindOf('/lib/playbooks/x.ap', '# x\nWHEN something:\n  DO act\n'), 'playbook',
-  'no kind block → dir-fallback to playbook');
+assert.equal(unitKindOf('/lib/skills/x.ap', '# x\nWHEN something:\n  DO act\n'), 'skill',
+  'no kind block → dir-fallback to skill');
 assert.equal(unitKindOf('/lib/elsewhere/x.ap', '# x\n\nbody only\n'), 'generic',
   'no kind block and no kind-folder → generic');
 
@@ -47,7 +47,7 @@ try {
       '',
       'ABOUT  shape of a bug report',
       '',
-      'TEMPLATE bug-report',
+      'TEMPLATE bug-report:',
       '  summary: <summary>',
       '  repro: <steps>',
     ].join('\n'), 'utf-8');
@@ -59,7 +59,7 @@ try {
     assert.equal(r.namespace, 'library.templates', 'namespace derived from directory path relative to library root');
     assert.ok(!r.body.includes('# bug-report'), 'H1 stripped');
     assert.ok(!r.body.match(/^ABOUT/m), 'ABOUT stripped');
-    assert.ok(r.body.match(/^TEMPLATE bug-report$/m), 'TEMPLATE keyword line preserved in body');
+    assert.ok(r.body.match(/^TEMPLATE bug-report:$/m), 'TEMPLATE keyword line preserved in body');
     assert.ok(r.body.includes('summary: <summary>'), 'body content preserved');
     assert.ok(r.body.includes('repro: <steps>'));
   }
@@ -212,14 +212,10 @@ try {
     assert.equal(r.kind, 'generic', 'no EXPORT AGENT block: not an agent kind');
     assert.equal(r.name, 'fallback-header', 'falls back to H1 for the name');
   }
-
-  // --- File not found throws ---
-  {
     assert.throws(
       () => ingestFile(join(tmp, 'does-not-exist.ap'), { libraryRoot: tmp }),
       /file not found/,
     );
-  }
 } finally {
   rmSync(tmp, { recursive: true });
 }

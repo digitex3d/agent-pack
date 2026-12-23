@@ -1,51 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Giuseppe Federico
-import type { Keyword } from './lexer.js';
+/**
+ * The block contracts — what each block of the language holds, and how often.
+ * They are data: src/config/blocks.json says them, this module reads the file
+ * into the form the lint enforces (`validateBlockContracts`, `checkBlockContract`
+ * in src/lint.ts). Adding a block kind, or a line to one, is an entry there —
+ * never lint logic written by hand.
+ */
+import { DIMENSION_LINES, DOMAIN_LINES, type Keyword } from './lexer.js';
 import { ACTION_VERBS } from './actionVerbs.js';
 import { getFamilyBases } from './forceLevelConfig.js';
-
-/**
- * The force-level families (MUST, ALWAYS/NEVER, SHOULD, MAY, …) a step admits,
- * by base: the list roles and playbooks admit, less MEM — a step's BY agent may have no
- * memory in its harness. Listing a base admits every declared declension
- * (`MUST!`, `!ALWAYS`, …) — the validator normalises a child to its family
- * base. `AS` is among them as the step's shape signature, so a branch, which
- * holds only conditional lines, leaves it out.
- */
-const STEP_EXCLUDED: Partial<Record<Keyword, string>> = {
-  MEM: "a step's BY agent may have no memory in its harness; MEM goes in an agent, a role or a procedure",
-};
-const STEP_FAMILIES = familiesWithout(STEP_EXCLUDED);
-const BRANCH_FAMILIES = STEP_FAMILIES.filter(base => base !== 'AS');
-
-/**
- * The force-level families an agent's top level admits, by base: every one —
- * MEM included, an agent being where memory is written. `AS` is among them as the agent's header signature (its
- * role binding); a bare `AS` body line stays rejected by `lintAgentBlocks`.
- */
-const AGENT_EXCLUDED: Partial<Record<Keyword, string>> = {};
-const AGENT_FAMILIES = familiesWithout(AGENT_EXCLUDED);
-
-/**
- * What a `VAR <name>:` block holds, at any depth beneath its head: a procedure
- * body's lines — DO, RUN, IF/ELSE, UNTIL, IN and the rule families. Its type
- * sits on its head, so no AS inside; a nested VAR is
- * the vocabulary check's own error. Not a BLOCK_CONTRACTS entry: the vocabulary
- * check applies it to every line under the head, in every file.
- */
-const VAR_EXCLUDED: Partial<Record<Keyword, string>> = {
-  AS: "a VAR block's type sits on its head — `VAR <name> AS <template>:`",
-};
-
-/** Every force-level family base, less those `excluded` names. */
-function familiesWithout(excluded: Partial<Record<Keyword, string>>): Keyword[] {
-  return (getFamilyBases() as Keyword[]).filter(base => !(base in excluded));
-}
-
-export const VAR_BLOCK: BlockContract = {
-  allows: [...ACTION_VERBS, 'RUN', 'IN', 'IF', 'ELSE', 'UNTIL', ...familiesWithout(VAR_EXCLUDED)],
-  excluded: VAR_EXCLUDED,
-};
+import { TEMPLATE_REGIONS } from './regions.js';
+import { FORMULAS, fill } from './formulas.js';
+import BLOCKS_JSON from './config/blocks.json' with { type: 'json' };
 
 export interface BlockContract {
   /** Keywords admitted as direct children of this block. */
@@ -77,83 +44,170 @@ export interface BlockContract {
    * "not allowed" error, in this block and in its branches.
    */
   excluded?: Partial<Record<Keyword, string>>;
+  /**
+   * The regions it holds — nested blocks of the author's text (a store's
+   * SLOTS: TEMPLATE_REGIONS, src/regions.ts), never read as lines. Any other nested block opens on a line the
+   * contract must allow, and its keyword lines are held to the contract too.
+   */
+  regions?: readonly string[];
+}
+
+/** How often a line stands in its block: the least and the most (null: any number). */
+interface Count { min: number; max: number | null }
+
+/** The counts blocks.json writes. */
+const COUNTS: Record<string, Count> = {
+  '1': { min: 1, max: 1 },
+  '0..1': { min: 0, max: 1 },
+  '1..': { min: 1, max: null },
+  '0..': { min: 0, max: null },
+};
+
+/** A set of blocks.json: its words, the words of another set less some, or the families a block admits. */
+type RawSet = readonly string[] | { of: string; without: readonly string[] } | { familiesOf: string };
+
+/** A block as blocks.json writes it — the file's `$comment` says what each field means. */
+interface RawBlock {
+  $comment?: string;
+  extends?: string;
+  children: Record<string, string>;
+  atLeastOne?: readonly string[];
+  regions?: readonly string[];
+  branches?: { keywords: readonly string[]; nests?: boolean };
+  excluded?: Record<string, string>;
+  belongsToRole?: readonly string[];
+}
+
+interface RawBlocks {
+  reasons: Record<string, string>;
+  sets: Record<string, RawSet | string>;
+  blocks: Record<string, RawBlock>;
+  bodies: Record<string, RawBlock | string>;
+}
+
+/** A block read: its contract, and what a block that extends it starts from. */
+interface Built {
+  contract: BlockContract;
+  counts: ReadonlyMap<string, Count>;
+  raw: RawBlock;
+}
+
+const RAW = BLOCKS_JSON as unknown as RawBlocks;
+const RAW_FIELDS = new Set(['$comment', 'extends', 'children', 'atLeastOne', 'regions', 'branches', 'excluded', 'belongsToRole']);
+const COMMENT = '$comment';
+const SET_MARK = '@';
+const FAMILIES = 'families';
+const SAY = FORMULAS.messages.blockSchema;
+
+/** The sets the code owns — a list written once, where the code that reads it lives. */
+const CODE_SETS: Record<string, readonly string[]> = {
+  actionVerbs: ACTION_VERBS,
+  dimensionLines: DIMENSION_LINES,
+  domainLines: DOMAIN_LINES,
+  templateRegions: TEMPLATE_REGIONS,
+};
+
+/** A mistake in blocks.json itself: the build stops on it, naming the place. */
+function schemaError(where: string, what: string): never {
+  throw new Error(fill(SAY.at, { where, what }));
+}
+
+/** Every force-level family base, less the words a block's `excluded` names. */
+function familiesOf(where: string, excluded: Record<string, string> = {}): string[] {
+  const reason = Object.values(excluded).find(id => !(id in RAW.reasons));
+  if (reason !== undefined) schemaError(where, fill(SAY.noReason, { reason }));
+  return getFamilyBases().filter(base => !(base in excluded));
+}
+
+/** The words a set stands for; `families` is the block's own (`@families`). */
+function setWords(where: string, name: string, families: readonly string[]): string[] {
+  if (name === FAMILIES) return [...families];
+  if (name in CODE_SETS) return [...CODE_SETS[name]];
+  const set = RAW.sets[name];
+  const at = `sets.${name}`;
+  if (set === undefined || typeof set === 'string') return schemaError(where, fill(SAY.noSet, { name }));
+  if ('familiesOf' in set) {
+    const block = RAW.blocks[set.familiesOf] as RawBlock | undefined;
+    return block ? familiesOf(at, block.excluded) : schemaError(at, fill(SAY.noBlock, { block: set.familiesOf }));
+  }
+  if ('of' in set) return wordsOf(at, [set.of], families).filter(word => !set.without.includes(word));
+  return wordsOf(at, set, families);
+}
+
+/** A list of words and sets, as the words it stands for, in order. */
+function wordsOf(where: string, list: readonly string[], families: readonly string[]): string[] {
+  return list.flatMap(item => (item.startsWith(SET_MARK) ? setWords(where, item.slice(SET_MARK.length), families) : [item]));
+}
+
+/** A block's lines with how often each stands, in order: its base's first, a word named again only changing its count. */
+function childCounts(where: string, raw: RawBlock, families: readonly string[], base: ReadonlyMap<string, Count>): Map<string, Count> {
+  const counts = new Map(base);
+  for (const [key, written] of Object.entries(raw.children)) {
+    const count = COUNTS[written] as Count | undefined;
+    if (!count) return schemaError(where, fill(SAY.badCount, { key, count: written, counts: Object.keys(COUNTS).join(', ') }));
+    for (const word of wordsOf(where, [key], families)) counts.set(word, count);
+  }
+  return counts;
+}
+
+/** The block a block extends — one written before it. */
+function baseOf(where: string, raw: RawBlock, built: ReadonlyMap<string, Built>): Built | undefined {
+  if (raw.extends === undefined) return undefined;
+  return built.get(raw.extends) ?? schemaError(where, fill(SAY.badExtends, { base: raw.extends }));
+}
+
+/** The words of `counts` whose count passes `test`, in order — absent when none does. */
+function counted(counts: ReadonlyMap<string, Count>, test: (count: Count) => boolean): { words?: string[] } {
+  const words = [...counts].filter(([, count]) => test(count)).map(([word]) => word);
+  return words.length > 0 ? { words } : {};
+}
+
+/** What a contract holds beside its lines and their counts: the fields blocks.json writes as they are, their sets spelled out. */
+function fieldsOf(raw: RawBlock, allows: readonly string[], words: (list: readonly string[]) => string[]): Partial<BlockContract> {
+  return {
+    ...(raw.atLeastOne && { requiresAnyOf: words(raw.atLeastOne) }),
+    ...(raw.belongsToRole && { identityKeywords: raw.belongsToRole }),
+    ...(raw.branches && { branches: { keywords: raw.branches.keywords, allows, ...(raw.branches.nests && { nests: true }) } }),
+    ...(raw.excluded && { excluded: Object.fromEntries(Object.entries(raw.excluded).map(([word, reason]) => [word, RAW.reasons[reason]])) }),
+    ...(raw.regions && { regions: words(raw.regions) }),
+  };
+}
+
+/** One block of blocks.json as the contract the lint enforces. */
+function contractOf(where: string, written: RawBlock, built: ReadonlyMap<string, Built>): Built {
+  const unknown = Object.keys(written).find(field => !RAW_FIELDS.has(field));
+  if (unknown !== undefined) schemaError(where, fill(SAY.unknownField, { field: unknown }));
+  const base = baseOf(where, written, built);
+  const raw: RawBlock = { ...base?.raw, ...written };
+  const families = familiesOf(where, raw.excluded);
+  const counts = childCounts(where, written, families, base?.counts ?? new Map<string, Count>());
+  const allows = [...counts.keys()];
+  const { words: requiresAll } = counted(counts, count => count.min > 0);
+  const { words: unique } = counted(counts, count => count.max === 1);
+  const contract: BlockContract = {
+    allows,
+    ...(requiresAll && { requiresAll }),
+    ...(unique && { unique }),
+    ...fieldsOf(raw, allows, list => wordsOf(where, list, families)),
+  };
+  return { contract, counts, raw };
+}
+
+/** Every block of one chapter of blocks.json (`blocks`, `bodies`) as its contract, in the order written. */
+function contractsOf(chapter: 'blocks' | 'bodies'): Record<string, BlockContract> {
+  const built = new Map<string, Built>();
+  for (const [key, raw] of Object.entries(RAW[chapter])) {
+    if (key !== COMMENT && typeof raw !== 'string') built.set(key, contractOf(`${chapter}.${key}`, raw, built));
+  }
+  return Object.fromEntries([...built].map(([key, { contract }]) => [key, contract]));
 }
 
 /**
- * Declarative contracts: which keywords are allowed as children of which
- * block-opening keyword, and what cardinality constraints apply.
- *
- * The lint pass `validateBlockContracts` reads this map to enforce structural
- * rules generically. Adding a new block kind = adding an entry here, not
- * writing custom lint logic.
+ * The contracts, by the keyword that opens the block. The lint reads this map
+ * to enforce every structural rule generically; a plugin adds its own block's
+ * (src/pluginLoader.ts).
  */
-export const BLOCK_CONTRACTS: Record<string, BlockContract> = {
-  FLOW: {
-    // `IF <condition>:` (and its `ELSE`) and `UNTIL <condition>:` put some of
-    // the flow's steps under a condition or in a loop; they hold what the flow
-    // holds — STEP, PARALLEL, RUN — and nest further IF/ELSE/UNTIL. The
-    // condition is prose, judged by whoever runs the flow.
-    allows: ['STEP', 'PARALLEL', 'RUN'] as const,
-    branches: { keywords: ['IF', 'ELSE', 'UNTIL'], allows: ['STEP', 'PARALLEL', 'RUN'], nests: true },
-    requiresAll: ['STEP'] as const,
-  },
-  STEP: {
-    // The force families come in by base, `AS` among them: every declension
-    // (AS, AS!, AS!!, !AS) is admitted — `AS` declares the step's shape.
-    // `BY` binds the step to its executor (agent or team); at most one.
-    // `MEM` is left out — `excluded` says why.
-    // A force-level line (`NEVER …`, `MUST! …`) is a rule of the step, never its
-    // action: it does not count toward `requiresAnyOf`.
-    // `IF <condition>` (and its `ELSE`) puts some of the step's DO/RUN and rule
-    // lines under a condition; the signature lines (BY, CONTEXT, AS) stay
-    // unconditional.
-    allows: [...ACTION_VERBS, 'RUN', 'CONTEXT', 'BY', ...STEP_FAMILIES],
-    branches: { keywords: ['IF', 'ELSE'], allows: [...ACTION_VERBS, 'RUN', ...BRANCH_FAMILIES] },
-    excluded: STEP_EXCLUDED,
-    unique: ['CONTEXT', 'BY'] as const,
-    requiresAnyOf: [...ACTION_VERBS, 'RUN'] as const,
-  },
-  PARALLEL: {
-    allows: ['STEP'] as const,
-    requiresAll: ['STEP'] as const,
-  },
-  // A store is a named working table an agent reads and writes. TYPE names the
-  // backing plugin — required even while one type exists, so a second one is an
-  // addition rather than a migration. LASTS is its lifetime, KEY the field that
-  // identifies a record so re-ingesting the same thing updates instead of
-  // duplicating. The record shape is declared in a SLOTS region, which is a
-  // region and not a keyword — the same grammar TEMPLATE uses, so there is no
-  // second type language to learn or maintain.
-  STORE: {
-    allows: ['ABOUT', 'TAGS', 'TYPE', 'LASTS', 'KEY'] as const,
-    requiresAll: ['TYPE'] as const,
-    unique: ['ABOUT', 'TYPE', 'LASTS', 'KEY'] as const,
-  },
-  // First-class `EXPORT AGENT <name> AS <role>:` block. `AS` here is a
-  // *signature* argument on the header line (the role binding) — NOT the same
-  // `AS` as a STEP child (which declares a response shape). An AGENT block binds
-  // a reusable ROLE by name and carries its OWN behavioural rules
-  // (force-level lines of every family + WHEN workflows); EXPERTISE stays exclusive to the ROLE,
-  // so it is deliberately absent from `allows` and the lint emits a HARD error
-  // pointing back to the role. `LENS-IN` is admitted as the agent's own default
-  // input shape — the team-side `LENS-IN <agent> <template>` override in flows.ap
-  // stays authoritative and is a separate grammar.
-  // `requiresAll` + `unique` both name MANDATE so the contract declares the full
-  // "exactly 1 MANDATE" rule in one place; `lintAgentBlocks` reads these instead
-  // of hand-counting. (`AS` is the header signature, validated separately there.)
-  // `VAR` declares a session variable of the agent, or assigns one the outcome
-  // of the block beneath it (I7); where a VAR may stand is checkVocabulary's.
-  // This is the single source of truth for the agent surface: `lintAgentBlocks`
-  // in lint.ts reads `allows`, `requiresAll`, `unique`, and `identityKeywords`
-  // directly — no second, hand-authored keyword list. `identityKeywords` names
-  // the role-owned children (ROLE/EXPERTISE/TAGS) that are rejected with the
-  // "declare it in the role" hint; they are deliberately absent from `allows`, so
-  // the two fields can never silently contradict.
-  AGENT: {
-    allows: ['ABOUT', 'MANDATE', 'OWNS', 'LENS-OUT', 'LENS-IN', 'IMPORT', 'ON-INVOKE', 'WHEN', 'VAR', ...AGENT_FAMILIES],
-    excluded: AGENT_EXCLUDED,
-    requiresAll: ['AS', 'MANDATE'] as const,
-    unique: ['AS', 'ABOUT', 'MANDATE', 'LENS-OUT', 'LENS-IN'] as const,
-    identityKeywords: ['ROLE', 'EXPERTISE', 'TAGS'] as const,
-  },
-};
+export const BLOCK_CONTRACTS: Record<string, BlockContract> = contractsOf('blocks');
+
+/** What a `VAR <name>:` block holds — no entry of BLOCK_CONTRACTS: the vocabulary check applies it to every line under the head. */
+export const VAR_BLOCK: BlockContract = contractsOf('bodies').VAR;
